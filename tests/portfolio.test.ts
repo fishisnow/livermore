@@ -12,6 +12,7 @@ import {
 } from "../src/portfolio/risk-check.js";
 import { portfolioRiskInstructions } from "../src/portfolio/risk-instructions.js";
 import { InvestmentDatabase } from "../src/storage/database.js";
+import { previousTradingDay } from "../src/market/trading-day.js";
 
 describe("portfolio ledger", () => {
   it("creates, updates and removes manually maintained positions", () => {
@@ -161,10 +162,11 @@ describe("portfolio ledger", () => {
       mainNetInflow: -100_000,
       severity: "critical",
       signals: ["持仓亏损达到风险线"],
-      rawData: { source: "eastmoney" },
+      rawData: { source: "eastmoney", mainNetInflow: -100_000 },
     });
 
-    expect(database.getPosition(position.id)).toMatchObject({
+    const checkedAt = new Date("2026-07-23T02:30:00.000Z");
+    expect(database.getPosition(position.id, checkedAt)).toMatchObject({
       latestName: "平安银行",
       latestPrice: 10.8,
       pnlPct: -10,
@@ -183,6 +185,125 @@ describe("portfolio ledger", () => {
     database.close();
   });
 });
+
+describe("main net inflow freshness", () => {
+  it("treats the previous weekday as the previous trading day", () => {
+    expect(previousTradingDay("2026-12-08")).toBe("2026-12-07");
+    expect(previousTradingDay("2026-12-07")).toBe("2026-12-04");
+    expect(previousTradingDay("2026-12-06")).toBe("2026-12-04");
+  });
+
+  it("shows a mainland measurement from today or the previous trading day", () => {
+    const database = new InvestmentDatabase(":memory:");
+    const aShare = database.createPosition({
+      symbol: "000001.SZ",
+      quantity: 100,
+      purchasedAt: "2026-07-01T01:30:00.000Z",
+      costBasis: 12,
+    });
+    const tencent = database.createPosition({
+      symbol: "HK00700",
+      quantity: 100,
+      purchasedAt: "2026-07-01T01:30:00.000Z",
+      costBasis: 300,
+    });
+    const fridayOnly = database.createPosition({
+      symbol: "600519.SH",
+      quantity: 1,
+      purchasedAt: "2026-07-01T01:30:00.000Z",
+      costBasis: 1,
+    });
+    const runId = database.startRun({
+      task: "portfolio-risk-check",
+      mode: "hourly",
+      scheduledAt: "2026-12-08T02:00:00.000Z",
+      idempotencyKey: "portfolio-risk-check:flow-window",
+    });
+    const tuesday = new Date("2026-12-08T02:00:00.000Z");
+    saveFlow(database, runId, aShare.id, "2026-12-07T02:00:00.000Z", -100_000);
+    saveFlow(database, runId, tencent.id, "2026-12-07T02:00:00.000Z", 293_123_050);
+    saveFlow(database, runId, fridayOnly.id, "2026-12-04T02:00:00.000Z", 50);
+    expect(database.getPosition(aShare.id, tuesday)?.mainNetInflow).toBe(-100_000);
+    expect(database.getPosition(tencent.id, tuesday)?.mainNetInflow).toBeNull();
+    expect(database.getPosition(fridayOnly.id, tuesday)?.mainNetInflow).toBeNull();
+    expect(database.getPosition(fridayOnly.id, new Date("2026-12-07T02:00:00.000Z"))?.mainNetInflow).toBe(50);
+
+    database.savePositionRiskCheck({
+      runId,
+      positionId: aShare.id,
+      checkedAt: "2026-12-08T03:00:00.000Z",
+      severity: "normal",
+      signals: ["未触发"],
+      rawData: { source: "futuapi" },
+    });
+    expect(database.getPosition(aShare.id, tuesday)?.mainNetInflow).toBe(-100_000);
+    database.close();
+  });
+
+  it("does not copy an older main net inflow onto a later check", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "livermore-flow-"));
+    const file = path.join(directory, "livermore.db");
+    const database = new InvestmentDatabase(file);
+    try {
+      const position = database.createPosition({
+        symbol: "HK00700",
+        quantity: 100,
+        purchasedAt: "2026-07-01T01:30:00.000Z",
+        costBasis: 300,
+      });
+      const runId = database.startRun({
+        task: "portfolio-risk-check",
+        mode: "hourly",
+        scheduledAt: "2026-12-07T08:00:00.000Z",
+        idempotencyKey: "portfolio-risk-check:no-copy",
+      });
+      database.savePositionRiskCheck({
+        runId,
+        positionId: position.id,
+        checkedAt: "2026-07-27T12:40:34.431Z",
+        mainNetInflow: 293_123_050,
+        severity: "normal",
+        signals: ["旧测量"],
+        rawData: { mainNetInflow: 293_123_050 },
+      });
+      database.savePositionRiskCheck({
+        runId,
+        positionId: position.id,
+        checkedAt: "2026-12-07T08:00:14.472Z",
+        severity: "normal",
+        signals: ["无资金流"],
+        rawData: { source: "futuapi" },
+      });
+      database.close();
+      const stored = new DatabaseSync(file);
+      const latest = stored.prepare(`
+        SELECT main_net_inflow FROM position_risk_checks ORDER BY checked_at DESC LIMIT 1
+      `).get() as { main_net_inflow: number | null };
+      expect(latest.main_net_inflow).toBeNull();
+      stored.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+function saveFlow(
+  database: InvestmentDatabase,
+  runId: string,
+  positionId: string,
+  checkedAt: string,
+  mainNetInflow: number,
+): void {
+  database.savePositionRiskCheck({
+    runId,
+    positionId,
+    checkedAt,
+    mainNetInflow,
+    severity: "normal",
+    signals: ["资金流"],
+    rawData: { mainNetInflow },
+  });
+}
 
 describe("Feishu conversation ledger", () => {
   it("auto-subscribes direct chats and deduplicates inbound messages", () => {
@@ -379,7 +500,7 @@ describe("portfolio risk policy", () => {
         cost: 0.002,
         costCurrency: "CNY",
       });
-      expect(database.listPositions()[0]).toMatchObject({
+      expect(database.listPositions(new Date("2026-07-24T02:30:00.000Z"))[0]).toMatchObject({
         latestName: "平安银行",
         latestPrice: 10.8,
         atr: 0.42,

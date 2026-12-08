@@ -3,14 +3,18 @@ import type { AppConfig } from "../config.js";
 import { Telemetry } from "../observability/telemetry.js";
 import type { InvestmentDatabase, RunUsage } from "../storage/database.js";
 import { buildQueries, draftFromHoldings, draftFromIdea, formatWatchQuestion, normalizeFocusList, normalizeQuestion, type HoldingRef } from "./draft.js";
-import { establishAgentBaseline, establishBaseline, isSystemNarrative, judgeIncremental } from "./judge.js";
+import { establishAgentBaseline, establishBaseline, judgeIncremental } from "./judge.js";
 import { runWatchCheckAgent, type WatchAgentResult } from "./agent.js";
 import type { WatchProgressEvent } from "./progress.js";
 import { enrichBaselineState } from "./monitor.js";
 import { buildUserIdeaDraft, draftHoldingsWithModel, enrichUserIdeaWithModel, fallbackDrafts, modelConfigured } from "./model.js";
 import type { EvidenceItem, QueryScope, RunCoverage, SearchOutcome, WatchRecord, WatchRun, WatchSignal, WatchState } from "./types.js";
 import type { WatchNarrativePatch } from "./agent.js";
+import { closeWatchCheckChannel, emitWatchCheckProgress, openWatchCheckChannel } from "./check-broadcast.js";
 import { DAILY_CHECK_MINUTE, localDate, localMinutes, shiftDate } from "./time.js";
+
+/** 当天第一次检查失败后，最多再自动重试这么多次。 */
+const DAILY_CHECK_RETRIES = 2;
 
 export class WatchError extends Error {
   constructor(message: string, readonly statusCode = 400) { super(message); }
@@ -130,6 +134,23 @@ export function dismissCandidate(database: InvestmentDatabase, id: string): void
   if (!database.watches.deleteCandidate(id)) throw new WatchError("只能忽略还没开始跟踪的观察。", 404);
 }
 
+export function deleteWatchRun(database: InvestmentDatabase, watchId: string, runId: string): void {
+  deleteWatchRuns(database, watchId, [runId]);
+}
+
+export function deleteWatchRuns(database: InvestmentDatabase, watchId: string, runIds: string[]): void {
+  requireWatch(database, watchId);
+  const unique = [...new Set(runIds.map((id) => id.trim()).filter(Boolean))];
+  if (unique.length === 0) throw new WatchError("请选择要删除的检查记录。");
+  if (unique.length > 50) throw new WatchError("一次最多删除 50 条检查记录。");
+  const runs = unique.map((runId) => database.watches.getRun(watchId, runId));
+  if (runs.some((run) => !run)) throw new WatchError("有检查记录已经不在了。", 404);
+  if (runs.some((run) => run?.status === "running")) throw new WatchError("正在进行的检查不能删除。", 409);
+  for (const runId of unique) {
+    if (!database.watches.deleteRun(watchId, runId)) throw new WatchError("这条检查记录没有删除。", 409);
+  }
+}
+
 export function deleteTrackingWatch(database: InvestmentDatabase, id: string): void {
   const watch = requireWatch(database, id);
   if (watch.status === "candidate") throw new WatchError("候选观察请用忽略。", 400);
@@ -210,6 +231,11 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
   const queryScope: QueryScope = { question: watch.question, queries: watch.scope.queries, windowStart, windowEnd };
   const started = database.watches.beginRun(watchId, queryScope, emptyCoverage(queryScope, "skipped", ""));
   if ("busy" in started) throw new WatchError("这次检查还在进行。", 409);
+  openWatchCheckChannel(watchId);
+  const reportProgress = (event: WatchProgressEvent) => {
+    emitWatchCheckProgress(watchId, event);
+    options.onProgress?.(event);
+  };
   try {
     const mode = resolveCheckMode(options);
     const prior = database.watches.listSignals(watchId);
@@ -218,16 +244,17 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
 
     let scope = queryScope;
     let items: EvidenceItem[] = [];
-    let judgmentNote = "";
+    let agentConclusion = "";
+    let agentCorrection = "";
     let searchStatus: RunCoverage["search"] = "ok";
     let narrativePatch: WatchNarrativePatch | null = null;
     let agentTurns = 0;
 
     if (mode === "search") {
-      options.onProgress?.({ type: "log", text: "正在检索公开信息…" });
+      reportProgress({ type: "log", text: "正在检索公开信息…" });
     }
-
     if (mode === "agent") {
+      reportProgress({ type: "log", text: "开始检查，正在准备 Agent…" });
       if (!options.database) throw new WatchError("雷达 Agent 检查需要数据库上下文。", 500);
       const config = options.config!;
       const runner = options.runAgent ?? runWatchCheckAgent;
@@ -246,6 +273,7 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
         const traceId = rootSpan.spanContext().traceId;
         if (traceId !== "00000000000000000000000000000000") {
           rootSpan.setAttribute("livermore.trace.id", traceId);
+          database.watches.setRunTrace(started.runId, traceId);
         }
         const result = await runner({
           config,
@@ -256,7 +284,7 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
           priorSignals: prior,
           telemetry,
           parentContext: parentContext ?? rootContext,
-          ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+          onProgress: reportProgress,
         });
         applyWatchAgentUsage(span, result.usage);
         span.setAttributes({
@@ -288,7 +316,8 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
         return requireRun(database, watchId);
       }
       items = agentResult.evidence;
-      judgmentNote = agentResult.agentNote;
+      agentConclusion = agentResult.summary;
+      agentCorrection = agentResult.agentNote;
       narrativePatch = agentResult.narrativePatch;
       agentTurns = agentResult.turnCount;
       searchStatus = agentResult.searchUsed ? "ok" : (items.length > 0 ? "ok" : "unavailable");
@@ -313,21 +342,20 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
         return requireRun(database, watchId);
       }
       items = outcome.items;
-      judgmentNote = "";
+      agentConclusion = "";
+      agentCorrection = "";
       searchStatus = "ok";
     }
 
-    let judgment = mode === "agent"
-      ? (watch.state.baselined && !isSystemNarrative(watch.state.currentNarrative)
-        ? judgeIncremental(watch.state, items, priorTexts, now, lens)
-        : establishAgentBaseline(watch.state, items))
-      : (watch.state.baselined && !isSystemNarrative(watch.state.currentNarrative)
-        ? judgeIncremental(watch.state, items, priorTexts, now, lens)
+    let judgment = watch.state.baselined
+      ? judgeIncremental(watch.state, items, priorTexts, now, lens)
+      : (mode === "agent"
+        ? establishAgentBaseline(watch.state, items)
         : establishBaseline(watch.state, items, now, lens));
 
     if (mode === "agent") {
-      const agentSummary = judgmentNote.trim();
-      if (agentSummary) judgment = { ...judgment, summary: agentSummary };
+      const conclusion = agentConclusion.trim() || agentCorrection.trim();
+      if (conclusion) judgment = { ...judgment, summary: conclusion };
     } else if (judgment.baseline && options.config) {
       const evidence = judgment.state.baselineSources.map((source) => ({
         title: source.title,
@@ -345,7 +373,7 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
       };
     }
 
-    if (mode === "agent" && judgment.baseline && narrativePatch) {
+    if (mode === "agent" && narrativePatch) {
       judgment = {
         ...judgment,
         state: {
@@ -359,16 +387,19 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
     }
 
     const knownUrls = new Set(watch.state.knownEvidence.map((evidence) => evidence.url));
-    const coverageJudgment: RunCoverage["judgment"] = mode === "agent"
-      ? "agent"
-      : (judgment.baseline ? "baseline" : "rules");
-  const coverage: RunCoverage = {
+    const coverageJudgment: RunCoverage["judgment"] = judgment.baseline
+      ? "baseline"
+      : (mode === "agent" ? "agent" : "rules");
+    const correction = agentCorrection.trim();
+    const agentNote = correction && correction !== judgment.summary.trim() ? correction : "";
+    const coverage: RunCoverage = {
       ...emptyCoverage(scope, coverageJudgment, judgment.summary),
       search: searchStatus,
       resultCount: items.length,
       newCount: items.filter((item) => !knownUrls.has(item.url)).length,
       judgment: coverageJudgment,
       note: mode === "agent" ? `${judgment.summary}（Agent ${agentTurns}/${options.config?.watchAgentMaxTurns ?? 32} 轮）` : judgment.summary,
+      ...(agentNote ? { agentNote } : {}),
       ...(items.length > 0 ? { evidence: items.slice(0, 20) } : {}),
     };
 
@@ -404,6 +435,8 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
     const message = error instanceof Error ? error.message : String(error);
     database.watches.failRun(started.runId, message, queryScope, emptyCoverage(queryScope, "skipped", message));
     return requireRun(database, watchId);
+  } finally {
+    closeWatchCheckChannel(watchId);
   }
 }
 
@@ -411,13 +444,17 @@ export function isWatchDue(input: {
   status: WatchRecord["status"];
   lastCheckedAt: string | null;
   latestFinishedAt: string | null;
+  recentFailedAt?: string[];
   now: Date;
   timeZone: string;
 }): boolean {
   if (input.status !== "active") return false;
   if (localMinutes(input.now, input.timeZone) < DAILY_CHECK_MINUTE) return false;
-  if (input.lastCheckedAt && localDate(new Date(input.lastCheckedAt), input.timeZone) === localDate(input.now, input.timeZone)) return false;
+  const today = localDate(input.now, input.timeZone);
+  if (input.lastCheckedAt && localDate(new Date(input.lastCheckedAt), input.timeZone) === today) return false;
   if (input.latestFinishedAt && input.now.getTime() - Date.parse(input.latestFinishedAt) < 30 * 60_000) return false;
+  const failedToday = (input.recentFailedAt ?? []).filter((at) => localDate(new Date(at), input.timeZone) === today).length;
+  if (failedToday >= DAILY_CHECK_RETRIES + 1) return false;
   return true;
 }
 

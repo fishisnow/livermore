@@ -15,6 +15,7 @@ export async function dispatchDueWatches(database: InvestmentDatabase, options: 
     status: target.status,
     lastCheckedAt: target.lastCheckedAt,
     latestFinishedAt: target.latestFinishedAt,
+    recentFailedAt: target.recentFailedAt,
     now,
     timeZone: options.timeZone,
   }));

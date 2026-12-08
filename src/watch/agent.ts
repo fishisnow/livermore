@@ -120,6 +120,7 @@ export async function runWatchCheckAgent(input: WatchAgentInput): Promise<WatchA
     },
   });
 
+  input.onProgress?.({ type: "log", text: "正在加载模型与检索工具…" });
   const agent = await createInvestmentAgent(input.config, {
     tools: registerTools,
     includeReportTool: false,
@@ -150,9 +151,12 @@ export async function runWatchCheckAgent(input: WatchAgentInput): Promise<WatchA
           });
           if (event.isError) input.onProgress?.({ type: "log", text: `✗ ${label}` });
         }
-        if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-          const text = event.assistantMessageEvent.delta;
-          if (text) input.onProgress?.({ type: "delta", text });
+        if (event.type === "message_update") {
+          const chunk = event.assistantMessageEvent;
+          if (chunk.type === "text_delta" || chunk.type === "thinking_delta") {
+            const text = "delta" in chunk ? chunk.delta : "";
+            if (text) input.onProgress?.({ type: "delta", text });
+          }
         }
       })
     : () => {};
@@ -227,7 +231,7 @@ function createWatchAgentTools(
     },
   }).filter((tool) => ["query_futu_news", "query_futu_market"].includes(tool.name));
 
-  const mcpTools = createMcpAgentTools(input.database.listMcpServers()).map((tool) => ({
+  const mcpTools = createMcpAgentTools(input.database.listMcpServers(), { database: input.database, config: input.config }).map((tool) => ({
     ...tool,
     async execute(id: string, params: unknown) {
       hooks.onSearchUsed();
@@ -308,9 +312,9 @@ function watchAgentSystemPrompt(maxTurns: number): string {
 工作方式（ReAct）：
 1. 先读用户给出的上次状态与已知证据，形成待验证假设。
 2. 按需调用搜索与新闻工具；只有工具返回里出现的内容才能 register_evidence。
-3. 对比上次叙事与市场预期，区分「转载」「价格涨跌传闻」与「共识/指引修订」。
+3. 比较事前可验证的预期与实际结果，区分价格反应、指引变化和共识变化。查找最可能推翻原假设的证据，说明每项新证据影响了哪条假设，并给出下一验证节点。
 4. 无足够新证据时，summary 明确写「暂未发现足以改变当前判断的新证据」。
-5. 证据充分或已穷尽合理检索后，调用 complete_watch_check 结束。
+5. 证据充分或继续查找已很难改变判断时，调用 complete_watch_check 结束。
 
 约束：
 - 不写买卖建议；不编造 URL、机构或数字。

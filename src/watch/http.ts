@@ -3,8 +3,16 @@ import type { AppConfig } from "../config.js";
 import type { Telemetry } from "../observability/telemetry.js";
 import type { InvestmentDatabase } from "../storage/database.js";
 import {
+  hasWatchCheckChannel,
+  subscribeWatchCheckProgress,
+  waitWatchCheckChannelClose,
+} from "./check-broadcast.js";
+import { beginSse, sendWatchSse } from "./sse.js";
+import {
   checkWatch,
   deleteTrackingWatch,
+  deleteWatchRun,
+  deleteWatchRuns,
   dismissCandidate,
   listRadar,
   proposeIdea,
@@ -15,6 +23,7 @@ import {
   updateWatchStatus,
   updateWatchTheme,
   watchDetail,
+  WatchError,
   type SignalNotice,
 } from "./service.js";
 
@@ -60,7 +69,35 @@ export async function handleWatchApi(
     send(response, 201, { watch: watchDetail(database, config, watch.id) });
     return true;
   }
-  const match = pathname.match(/^\/api\/watches\/([^/]+)(?:\/(check|status|question|focus))?$/);
+  const runsMatch = pathname.match(/^\/api\/watches\/([^/]+)\/runs$/);
+  if (runsMatch) {
+    if (request.method !== "DELETE") {
+      send(response, 405, { error: "Method not allowed." });
+      return true;
+    }
+    const watchId = decodeURIComponent(runsMatch[1] ?? "");
+    const body = await deps.readJson(request) as { runIds?: unknown };
+    if (!Array.isArray(body.runIds) || body.runIds.some((id) => typeof id !== "string")) {
+      send(response, 400, { error: "请选择要删除的检查记录。" });
+      return true;
+    }
+    deleteWatchRuns(database, watchId, body.runIds);
+    send(response, 200, watchDetail(database, config, watchId));
+    return true;
+  }
+  const runMatch = pathname.match(/^\/api\/watches\/([^/]+)\/runs\/([^/]+)$/);
+  if (runMatch) {
+    if (request.method !== "DELETE") {
+      send(response, 405, { error: "Method not allowed." });
+      return true;
+    }
+    const watchId = decodeURIComponent(runMatch[1] ?? "");
+    const runId = decodeURIComponent(runMatch[2] ?? "");
+    deleteWatchRun(database, watchId, runId);
+    send(response, 200, watchDetail(database, config, watchId));
+    return true;
+  }
+  const match = pathname.match(/^\/api\/watches\/([^/]+)(?:\/(check\/stream|check|status|question|focus))?$/);
   if (!match) {
     send(response, 404, { error: "Not found." });
     return true;
@@ -82,29 +119,53 @@ export async function handleWatchApi(
     send(response, 200, { deleted: true });
     return true;
   }
+  if (action === "check/stream" && request.method === "GET") {
+    const wantsStream = (request.headers.accept ?? "").includes("text/event-stream");
+    if (!wantsStream) {
+      send(response, 406, { error: "需要 Accept: text/event-stream。" });
+      return true;
+    }
+    beginSse(response);
+    const push = (event: { type: string; text?: string; name?: string; label?: string; error?: boolean }) => {
+      sendWatchSse(response, event.type === "delta" ? "delta" : "progress", event);
+    };
+    const subscription = subscribeWatchCheckProgress(id, push);
+    for (const event of subscription.history) push(event);
+    if (!hasWatchCheckChannel(id)) {
+      sendWatchSse(response, "progress", { type: "log", text: "当前没有进行中的检查流。" });
+      response.end();
+      return true;
+    }
+    try {
+      await waitWatchCheckChannelClose(id);
+      const detail = watchDetail(database, config, id);
+      sendWatchSse(response, "done", { detail });
+    } catch (error) {
+      sendWatchSse(response, "error", { message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      subscription.unsubscribe();
+      if (!response.writableEnded) response.end();
+    }
+    return true;
+  }
   if (action === "check" && request.method === "POST") {
     const wantsStream = (request.headers.accept ?? "").includes("text/event-stream");
     if (wantsStream) {
-      response.writeHead(200, {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache, no-transform",
-        "Connection": "keep-alive",
-        "X-Accel-Buffering": "no",
-      });
+      beginSse(response);
       try {
         const run = await checkWatch(database, id, {
           config,
           database,
           telemetry: deps.telemetry,
           notify: deps.notify,
-          onProgress: (event) => sendSse(response, event.type === "delta" ? "delta" : "progress", event),
+          onProgress: (event) => sendWatchSse(response, event.type === "delta" ? "delta" : "progress", event),
         });
-        sendSse(response, "done", { run, detail: watchDetail(database, config, id) });
+        sendWatchSse(response, "done", { run, detail: watchDetail(database, config, id) });
       } catch (error) {
-        if (error instanceof Error && "statusCode" in error) {
-          sendSse(response, "error", { message: error.message });
+        if (error instanceof WatchError) {
+          sendWatchSse(response, "error", { message: error.message });
         } else {
-          sendSse(response, "error", { message: error instanceof Error ? error.message : String(error) });
+          sendWatchSse(response, "error", { message: error instanceof Error ? error.message : String(error) });
         }
       } finally {
         response.end();
@@ -167,6 +228,3 @@ function send(response: ServerResponse, status: number, data: unknown): void {
   response.end(JSON.stringify(data));
 }
 
-function sendSse(response: ServerResponse, event: string, data: unknown): void {
-  if (!response.writableEnded) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}

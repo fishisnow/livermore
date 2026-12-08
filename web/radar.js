@@ -8,14 +8,25 @@ let editingTheme = false;
 let detailTab = "snapshot";
 let historyVisible = { runs: 5, signals: 5 };
 let menuOpen = false;
+/** @type {Set<string>} */
+let selectedRunIds = new Set();
+let selectingRuns = false;
 /** @type {{ logs: string[], thinking: string, tool: string | null } | null} */
 let checkLive = null;
+/** @type {AbortController | null} */
+let checkStreamController = null;
+let phoenixUrl = "http://localhost:6006";
+
+export function setRadarPhoenixUrl(url) {
+  if (url) phoenixUrl = String(url).replace(/\/+$/, "");
+}
 
 export function bindRadar(notify) {
   toast = notify;
   const root = document.querySelector("#radar-root");
   if (!root) return;
   root.addEventListener("click", onClick);
+  root.addEventListener("change", onRunSelectChange);
   root.addEventListener("submit", onSubmit);
   document.addEventListener("click", () => {
     if (!menuOpen) return;
@@ -44,6 +55,7 @@ async function load() {
       if (token !== requestId) return;
     }
     paint();
+    maybeAttachCheckStream();
   } catch (error) {
     if (token !== requestId) return;
     const message = error instanceof Error ? error.message : "雷达没有加载出来";
@@ -59,6 +71,12 @@ function paint() {
   if (data) updateNav(data);
   root.classList.toggle("radar-is-detail", screen.kind === "detail");
   root.innerHTML = screen.kind === "detail" ? detailHtml() : listHtml();
+  const all = root.querySelector("[data-run-select-all]");
+  if (all instanceof HTMLInputElement) {
+    const ids = deletableRunIds();
+    const selected = ids.filter((id) => selectedRunIds.has(id)).length;
+    all.indeterminate = selected > 0 && selected < ids.length;
+  }
 }
 
 function updateNav(list) {
@@ -142,6 +160,9 @@ function detailHtml() {
       ? `<button class="primary-button" type="button" data-status="active" ${pending ? "disabled" : ""}>继续跟踪</button>`
       : "";
   return `
+    <div class="radar-detail-layout">
+    ${topicSwitcher()}
+    <div class="radar-detail-main">
     <header class="radar-detail-head">
       <button class="quiet-button radar-back" type="button" data-back>返回</button>
       <div class="radar-toolbar">
@@ -157,7 +178,28 @@ function detailHtml() {
     ${checkLiveHtml(watch)}
     ${detailTabs()}
     ${detailTabPanel(watch, detail, failed)}
+    </div>
+    </div>
   `;
+}
+
+function topicSwitcher() {
+  const items = [...(data?.tracking ?? [])];
+  if (detail?.watch && !items.some((item) => item.id === detail.watch.id)) items.unshift(detail.watch);
+  if (!items.length) return "";
+  const cards = items.map((item) => {
+    const current = item.id === screen.id;
+    return `
+      <button type="button" class="radar-switch-card${current ? " is-current" : ""}" data-open="${esc(item.id)}" aria-current="${current ? "true" : "false"}">
+        <strong>${esc(item.question)}</strong>
+        <span>${esc(item.attention)} · ${esc(item.checkedLabel)}</span>
+      </button>`;
+  }).join("");
+  return `
+    <aside class="radar-switcher" aria-label="雷达主题">
+      <div class="radar-block-head"><span>主题</span><span>${items.length}</span></div>
+      ${cards}
+    </aside>`;
 }
 
 function isWatchChecking(watch) {
@@ -188,7 +230,8 @@ function checkLiveHtml(watch) {
 function refreshCheckLiveDom() {
   const root = document.querySelector("#radar-check-live");
   const body = document.querySelector("#radar-check-live-body");
-  if (!root || !body || !checkLive) return;
+  if (!root || !body) return;
+  if (!checkLive) checkLive = { logs: [], thinking: "", tool: null };
   const steps = checkLive.logs.length
     ? `<ol class="radar-check-steps">${checkLive.logs.map((line) => `<li>${esc(line)}</li>`).join("")}</ol>`
     : `<p class="radar-quiet">Agent 正在启动…</p>`;
@@ -263,7 +306,7 @@ function detailTabPanel(watch, detailView, failed) {
   const latestBlock = latest
     ? `<div class="radar-latest-box is-hot"><span>最新变化</span><p>${esc(latest.summary)}</p></div>`
     : `<div class="radar-latest-box"><span>最新变化</span><p>暂无</p></div>`;
-  const previewRuns = detailView.runs.slice(0, 2).map(runRow).join("");
+  const previewRuns = detailView.runs.slice(0, 2).map((run) => runRow(run)).join("");
   return `
     <section class="radar-tab-body" role="tabpanel">
       <div class="radar-snapshot">
@@ -284,13 +327,30 @@ function detailTabPanel(watch, detailView, failed) {
 }
 
 function runsPanel(runs) {
-  if (!runs.length) return `<section class="radar-tab-body"><p class="radar-quiet">还没有检查记录。</p></section>`;
+  if (!runs.length) {
+    selectingRuns = false;
+    return `<section class="radar-tab-body"><p class="radar-quiet">还没有检查记录。</p></section>`;
+  }
+  const deletable = runs.filter((run) => run.status !== "running").map((run) => run.id);
+  for (const id of selectedRunIds) if (!deletable.includes(id)) selectedRunIds.delete(id);
+  const selected = deletable.filter((id) => selectedRunIds.has(id));
+  const allChecked = deletable.length > 0 && selected.length === deletable.length;
   const visible = runs.slice(0, historyVisible.runs);
   const remaining = runs.length - visible.length;
+  const selecting = selectingRuns && deletable.length > 0;
   return `
-    <section class="radar-tab-body" role="tabpanel">
-      <p class="radar-note">按时间倒序，最新的在最上。引用材料在每条记录下展开。</p>
-      <ul class="run-log">${visible.map(runRow).join("")}</ul>
+    <section class="radar-tab-body${selecting ? " is-selecting" : ""}" role="tabpanel">
+      <div class="radar-runs-head">
+        <p class="radar-note">${selecting ? "勾选左侧后可以一起删除。正在进行的检查不能选。" : "按时间倒序，最新的在最上。"}</p>
+        ${selecting ? "" : `<button type="button" class="quiet-button" data-run-manage ${deletable.length && !pending ? "" : "disabled"}>选择</button>`}
+      </div>
+      ${selecting ? `
+      <div class="run-select-bar" id="run-select-bar">
+        <label><input type="checkbox" data-run-select-all ${allChecked ? "checked" : ""} ${pending ? "disabled" : ""}>全选</label>
+        <button type="button" class="quiet-button run-delete-selected" data-delete-runs ${selected.length && !pending ? "" : "disabled"}>删除所选${selected.length ? ` · ${selected.length}` : ""}</button>
+        <button type="button" class="quiet-button" data-run-manage-done ${pending ? "disabled" : ""}>完成</button>
+      </div>` : ""}
+      <ul class="run-log">${visible.map((run) => runRow(run, { selectable: selecting })).join("")}</ul>
       ${remaining > 0 ? `<button type="button" class="quiet-button radar-load-more" data-more-runs>再显示 ${Math.min(8, remaining)} 条 · 还剩 ${remaining}</button>` : ""}
     </section>`;
 }
@@ -429,7 +489,8 @@ function signalCard(signal) {
   `;
 }
 
-function runRow(run) {
+function runRow(run, { selectable = false } = {}) {
+  const chosen = selectable && selectedRunIds.has(run.id);
   const when = run.finishedAt || run.startedAt;
   const label = runLabel(run);
   const badgeClass = runBadgeClass(run);
@@ -443,19 +504,32 @@ function runRow(run) {
     turns ? `Agent ${turns}` : "",
   ].filter(Boolean).join(" · ");
   const materials = runMaterials(run);
+  const picker = !selectable
+    ? ""
+    : run.status === "running"
+      ? `<span class="run-select"></span>`
+      : `<label class="run-select"><input type="checkbox" data-run-select="${esc(run.id)}" ${chosen ? "checked" : ""} ${pending ? "disabled" : ""} aria-label="选择这条检查"></label>`;
   return `
-    <li class="run-entry">
+    <li class="run-entry${selectable ? " is-selectable" : ""}${chosen ? " is-selected" : ""}">
+      ${picker}
       <article class="run-card ${badgeClass}">
         <header class="run-card-head">
           <span class="run-badge">${esc(label)}</span>
-          <time datetime="${esc(when)}">${esc(timeLabel(when))}</time>
+          <span class="run-card-meta">${runTraceLink(run)}<time datetime="${esc(when)}">${esc(timeLabel(when))}</time></span>
         </header>
         <p class="run-conclusion">${esc(text)}</p>
+        ${runCorrection(run, text)}
         ${stats ? `<p class="run-stats">${esc(stats)}</p>` : ""}
         ${footnote && footnote !== text && !text.includes(footnote.slice(0, 24)) ? `<p class="run-footnote">${esc(footnote)}</p>` : ""}
         ${materials}
       </article>
     </li>`;
+}
+
+function runCorrection(run, conclusion) {
+  const note = run.coverage?.agentNote?.trim() ?? "";
+  if (!note || note === conclusion) return "";
+  return `<p class="run-correction"><span>校正</span>${esc(note)}</p>`;
 }
 
 function parseRunNote(note) {
@@ -468,8 +542,7 @@ function parseRunNote(note) {
 function runBadgeClass(run) {
   if (run.status === "failed") return "is-failed";
   if (run.status === "changed") return "is-changed";
-  if (runLabel(run) === "基线建立") return "is-baseline";
-  if (run.coverage?.judgment === "agent") return "is-agent";
+  if (run.coverage?.judgment === "baseline") return "is-baseline";
   return "";
 }
 
@@ -507,15 +580,18 @@ function evidenceItem(source) {
     </li>`;
 }
 
+function runTraceLink(run) {
+  const id = run.traceId;
+  if (!id) return "";
+  const href = `${phoenixUrl}/redirects/traces/${encodeURIComponent(id)}`;
+  return `<a class="run-trace" href="${esc(href)}" target="_blank" rel="noreferrer" title="打开这次检查的 Trace">${esc(id.slice(0, 8))}</a>`;
+}
+
 function runLabel(run) {
   if (run.status === "running") return "正在检查";
   if (run.status === "failed" && run.coverage?.search === "unavailable") return "检查不完整";
   if (run.status === "failed") return "检查失败";
   if (run.coverage?.judgment === "baseline") return "基线建立";
-  if (run.coverage?.judgment === "agent" && run.status === "no_change" && (run.coverage.resultCount ?? 0) > 0 && !/Signal|变化/.test(run.summary || "")) {
-    return "基线建立";
-  }
-  if (run.coverage?.judgment === "agent") return "Agent 检查";
   if (run.status === "changed") return "发现新 Signal";
   return "无实质变化";
 }
@@ -547,15 +623,23 @@ async function onClick(event) {
     screen = { kind: "list", id: "" };
     detail = null;
     editingTheme = false;
+    selectedRunIds = new Set();
+    selectingRuns = false;
     menuOpen = false;
     paint();
     return;
   }
   if (button.dataset.open) {
+    if (screen.kind === "detail" && screen.id === button.dataset.open) return;
+    const keepTab = screen.kind === "detail";
+    abortCheckStream();
+    checkLive = null;
+    selectedRunIds = new Set();
+    selectingRuns = false;
     screen = { kind: "detail", id: button.dataset.open };
     detail = null;
     editingTheme = false;
-    detailTab = "snapshot";
+    if (!keepTab) detailTab = "snapshot";
     historyVisible = { runs: 5, signals: 5 };
     menuOpen = false;
     paint();
@@ -581,6 +665,33 @@ async function onClick(event) {
   if (button.hasAttribute("data-more-signals")) {
     historyVisible.signals += 5;
     paint();
+    return;
+  }
+  if (button.hasAttribute("data-run-manage")) {
+    selectingRuns = true;
+    paint();
+    return;
+  }
+  if (button.hasAttribute("data-run-manage-done")) {
+    selectingRuns = false;
+    selectedRunIds = new Set();
+    paint();
+    return;
+  }
+  if (button.hasAttribute("data-delete-runs")) {
+    const ids = deletableRunIds().filter((id) => selectedRunIds.has(id));
+    if (!ids.length) return;
+    if (!window.confirm(`删除选中的 ${ids.length} 条检查记录？它们带出的 Signal 会一起移除，当前主题叙事不会回退。`)) return;
+    await act("delete-runs", async () => {
+      await api(`/api/watches/${encodeURIComponent(screen.id)}/runs`, { method: "DELETE", body: JSON.stringify({ runIds: ids }) });
+      selectedRunIds = new Set();
+    });
+    return;
+  }
+  if (button.dataset.deleteRun) {
+    const runId = button.dataset.deleteRun;
+    if (!window.confirm("删除这条检查记录？它带出的 Signal 会一起移除，当前主题叙事不会回退。")) return;
+    await act("delete-run", () => api(`/api/watches/${encodeURIComponent(screen.id)}/runs/${encodeURIComponent(runId)}`, { method: "DELETE" }));
     return;
   }
   if (button.hasAttribute("data-delete-watch")) {
@@ -664,6 +775,39 @@ async function onClick(event) {
   }
 }
 
+function deletableRunIds() {
+  return (detail?.runs ?? []).filter((run) => run.status !== "running").map((run) => run.id);
+}
+
+function onRunSelectChange(event) {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || pending) return;
+  if (input.dataset.runSelect) {
+    if (input.checked) selectedRunIds.add(input.dataset.runSelect);
+    else selectedRunIds.delete(input.dataset.runSelect);
+    input.closest(".run-entry")?.classList.toggle("is-selected", input.checked);
+    const bar = document.querySelector("#run-select-bar");
+    const selected = deletableRunIds().filter((id) => selectedRunIds.has(id));
+    const button = bar?.querySelector("[data-delete-runs]");
+    if (button) {
+      button.disabled = selected.length === 0;
+      button.textContent = selected.length ? `删除所选 · ${selected.length}` : "删除所选";
+    }
+    const all = bar?.querySelector("[data-run-select-all]");
+    if (all instanceof HTMLInputElement) {
+      const total = deletableRunIds().length;
+      all.checked = total > 0 && selected.length === total;
+      all.indeterminate = selected.length > 0 && selected.length < total;
+    }
+    return;
+  }
+  if (input.hasAttribute("data-run-select-all")) {
+    const ids = deletableRunIds();
+    selectedRunIds = input.checked ? new Set(ids) : new Set();
+    paint();
+  }
+}
+
 async function onSubmit(event) {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
@@ -711,8 +855,22 @@ async function onSubmit(event) {
   }
 }
 
+function abortCheckStream() {
+  checkStreamController?.abort();
+  checkStreamController = null;
+}
+
+function maybeAttachCheckStream() {
+  if (screen.kind !== "detail" || !detail?.watch) return;
+  if (pending === "check" || checkStreamController) return;
+  if (!isWatchChecking(detail.watch)) return;
+  if (!checkLive) checkLive = { logs: [], thinking: "", tool: null };
+  attachWatchCheckStream(screen.id);
+}
+
 async function runWatchCheck() {
   if (pending || (detail?.watch && isWatchChecking(detail.watch))) return;
+  abortCheckStream();
   pending = "check";
   checkLive = { logs: [], thinking: "", tool: null };
   detailTab = "snapshot";
@@ -734,17 +892,45 @@ async function runWatchCheck() {
   } catch (error) {
     toast(error instanceof Error ? error.message : "检查没有完成");
   } finally {
-    checkLive = null;
+    abortCheckStream();
     pending = "";
     await load();
+    checkLive = null;
   }
 }
 
 async function streamWatchCheck(id) {
+  const controller = new AbortController();
+  checkStreamController = controller;
   const response = await fetch(`/api/watches/${encodeURIComponent(id)}/check`, {
     method: "POST",
     headers: { Accept: "text/event-stream" },
+    signal: controller.signal,
   });
+  return readCheckSse(response, controller);
+}
+
+async function attachWatchCheckStream(id) {
+  const controller = new AbortController();
+  checkStreamController = controller;
+  try {
+    const response = await fetch(`/api/watches/${encodeURIComponent(id)}/check/stream`, {
+      method: "GET",
+      headers: { Accept: "text/event-stream" },
+      signal: controller.signal,
+    });
+    const payload = await readCheckSse(response, controller);
+    if (payload?.detail) detail = payload.detail;
+    await load();
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") return;
+    console.warn("检查流订阅失败", error);
+  } finally {
+    if (checkStreamController === controller) checkStreamController = null;
+  }
+}
+
+async function readCheckSse(response, controller) {
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     throw new Error(payload.error || `HTTP ${response.status}`);
@@ -760,6 +946,7 @@ async function streamWatchCheck(id) {
     const blocks = buffer.split("\n\n");
     buffer = blocks.pop() || "";
     for (const block of blocks) {
+      if (!block.trim() || block.trimStart().startsWith(":")) continue;
       const event = parseSseBlock(block);
       if (!event) continue;
       if (event.type === "delta" || event.type === "progress") ingestCheckProgress(event.data);
@@ -769,6 +956,7 @@ async function streamWatchCheck(id) {
     if (done) break;
   }
   if (!donePayload) throw new Error("检查未正常结束");
+  if (checkStreamController === controller) checkStreamController = null;
   return donePayload;
 }
 

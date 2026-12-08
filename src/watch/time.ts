@@ -25,4 +25,4 @@ export function shiftDate(day: string, delta: number): string {
   return new Date(Date.UTC(year, month - 1, date + delta)).toISOString().slice(0, 10);
 }
 
-export const DAILY_CHECK_MINUTE = 7 * 60 + 50;
+export const DAILY_CHECK_MINUTE = 9 * 60 + 30;

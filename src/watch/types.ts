@@ -80,6 +80,8 @@ export interface RunCoverage {
   search: "ok" | "unavailable" | "error";
   judgment: "baseline" | "rules" | "agent" | "skipped";
   note: string;
+  /** 相对结论的校正、口径缺口。和结论不同才保留。 */
+  agentNote?: string;
   /** Agent 本轮登记、用于判断的引用材料（展示在检查记录里，不再单独维护「基线来源」）。 */
   evidence?: EvidenceItem[];
 }
@@ -94,6 +96,7 @@ export interface WatchRun {
   coverage: RunCoverage;
   summary: string | null;
   error: string | null;
+  traceId: string | null;
 }
 
 export interface WatchRecord {

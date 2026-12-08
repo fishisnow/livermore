@@ -19,6 +19,7 @@ export interface CheckTarget {
   status: WatchStatus;
   lastCheckedAt: string | null;
   latestFinishedAt: string | null;
+  recentFailedAt: string[];
 }
 
 export interface CompleteRunInput {
@@ -97,7 +98,12 @@ export class WatchStore {
   listCheckTargets(): CheckTarget[] {
     return this.db.prepare(`
       SELECT id, status, last_checked_at,
-        (SELECT finished_at FROM watch_runs WHERE watch_id = watches.id ORDER BY started_at DESC, rowid DESC LIMIT 1) AS latest_finished_at
+        (SELECT finished_at FROM watch_runs WHERE watch_id = watches.id ORDER BY started_at DESC, rowid DESC LIMIT 1) AS latest_finished_at,
+        (SELECT json_group_array(finished_at) FROM (
+          SELECT finished_at FROM watch_runs
+          WHERE watch_id = watches.id AND status = 'failed' AND finished_at IS NOT NULL
+          ORDER BY finished_at DESC LIMIT 8
+        )) AS recent_failed_json
       FROM watches WHERE status = 'active'
     `).all().map((row) => {
       const value = row as Record<string, string | null>;
@@ -106,6 +112,7 @@ export class WatchStore {
         status: "active" as const,
         lastCheckedAt: value.last_checked_at ?? null,
         latestFinishedAt: value.latest_finished_at ?? null,
+        recentFailedAt: readFailedTimes(value.recent_failed_json),
       };
     });
   }
@@ -175,6 +182,10 @@ export class WatchStore {
     }
   }
 
+  setRunTrace(runId: string, traceId: string): void {
+    this.db.prepare("UPDATE watch_runs SET trace_id = ? WHERE id = ?").run(traceId, runId);
+  }
+
   completeRun(input: CompleteRunInput): WatchSignal[] {
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -225,6 +236,45 @@ export class WatchStore {
     return row ? mapRun(row) : undefined;
   }
 
+  getRun(watchId: string, runId: string): WatchRun | undefined {
+    const row = this.db.prepare("SELECT * FROM watch_runs WHERE id = ? AND watch_id = ?").get(runId, watchId);
+    return row ? mapRun(row) : undefined;
+  }
+
+  /** 删除已结束的检查。进行中的不删。删掉最近一次成功后，把「上次检查」拨回更早的成功记录。 */
+  deleteRun(watchId: string, runId: string): boolean {
+    const run = this.getRun(watchId, runId);
+    if (!run || run.status === "running") return false;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const removed = this.db.prepare("DELETE FROM watch_runs WHERE id = ? AND watch_id = ? AND status != 'running'").run(runId, watchId);
+      if (Number(removed.changes) === 0) {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+      const latest = this.db.prepare(`
+        SELECT finished_at FROM watch_runs
+        WHERE watch_id = ? AND status IN ('no_change', 'changed') AND finished_at IS NOT NULL
+        ORDER BY finished_at DESC, rowid DESC LIMIT 1
+      `).get(watchId) as { finished_at?: string } | undefined;
+      const watch = this.getWatch(watchId);
+      const nextChecked = latest?.finished_at ?? null;
+      const checkedAt = watch?.lastCheckedAt ? Date.parse(watch.lastCheckedAt) : Number.NaN;
+      const nextAt = nextChecked ? Date.parse(nextChecked) : Number.NaN;
+      const shouldClear = nextChecked === null && watch?.lastCheckedAt != null;
+      const shouldRewind = nextChecked !== null && Number.isFinite(checkedAt) && checkedAt > nextAt;
+      if (watch && (shouldClear || shouldRewind)) {
+        this.db.prepare("UPDATE watches SET last_checked_at = ?, updated_at = ? WHERE id = ?")
+          .run(nextChecked, new Date().toISOString(), watchId);
+      }
+      this.db.exec("COMMIT");
+      return true;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   listRuns(watchId: string, limit = 14): WatchRun[] {
     return this.db.prepare("SELECT * FROM watch_runs WHERE watch_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?").all(watchId, limit).map(mapRun);
   }
@@ -260,6 +310,17 @@ function mapWatch(row: unknown): WatchRecord {
   };
 }
 
+function readFailedTimes(value: string | null | undefined): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
+  } catch {
+    return [];
+  }
+}
+
 function mapRun(row: unknown): WatchRun {
   const value = row as Record<string, string | null>;
   const status = String(value.status);
@@ -273,6 +334,7 @@ function mapRun(row: unknown): WatchRun {
     coverage: readCoverage(value.coverage_json ?? null),
     summary: value.summary ?? null,
     error: value.error ?? null,
+    traceId: value.trace_id ?? null,
   };
 }
 
@@ -375,6 +437,7 @@ function readCoverage(value: string | null): RunCoverage {
       ? parsed.judgment
       : "skipped",
     note: typeof parsed.note === "string" ? parsed.note : "",
+    ...(typeof parsed.agentNote === "string" && parsed.agentNote.trim() ? { agentNote: parsed.agentNote.trim() } : {}),
     evidence: readRunEvidence(parsed.evidence),
   };
 }

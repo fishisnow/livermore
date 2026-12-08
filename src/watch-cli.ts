@@ -14,6 +14,7 @@ const targets = database.watches.listCheckTargets().filter((target) => isWatchDu
   status: target.status,
   lastCheckedAt: target.lastCheckedAt,
   latestFinishedAt: target.latestFinishedAt,
+  recentFailedAt: target.recentFailedAt,
   now: new Date(),
   timeZone: config.timezone,
 }));

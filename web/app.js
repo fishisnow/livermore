@@ -1,6 +1,6 @@
 import { disposeTrendChart, renderTrendChart, resizeTrendChart, trendActivity } from "./trend-chart.js";
 import { renderIntradaySpark } from "./intraday-spark.js";
-import { bindRadar, openRadar, prefetchRadar } from "./radar.js";
+import { bindRadar, openRadar, prefetchRadar, setRadarPhoenixUrl } from "./radar.js";
 
 bindRadar((message) => showToast(message));
 
@@ -1144,6 +1144,7 @@ function renderDashboard(data) {
   document.querySelector("#recent-runs-label").textContent = selectedTask ? `最近运行 · ${selectedTask.title}` : "最近运行";
   document.querySelector("#view-all-runs").hidden = !selectedTask;
   elements.traceLink.href = data.agent.phoenixUrl;
+  setRadarPhoenixUrl(data.agent.phoenixUrl);
   elements.tasks.innerHTML = data.tasks.map((task) => {
     const run = task.running || task.latest;
     const status = run?.status || "idle";

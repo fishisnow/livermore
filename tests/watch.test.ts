@@ -6,7 +6,7 @@ import { isResearchTheme } from "../src/watch/model.js";
 import { claimsMatch } from "../src/watch/judge.js";
 import { evidenceFromResults } from "../src/watch/search.js";
 import { dispatchDueWatches } from "../src/watch/schedule.js";
-import { checkWatch, deleteTrackingWatch, isWatchDue, listRadar, proposeIdea, startTracking, updateWatchFocus, updateWatchTheme, type SignalNotice } from "../src/watch/service.js";
+import { checkWatch, deleteTrackingWatch, deleteWatchRun, deleteWatchRuns, isWatchDue, listRadar, proposeIdea, startTracking, updateWatchFocus, updateWatchTheme, WatchError, type SignalNotice } from "../src/watch/service.js";
 import type { EvidenceItem } from "../src/watch/types.js";
 
 const config = { provider: "deepseek", model: "test", timezone: "Asia/Shanghai", searchMaxResults: 5, watchAgentMaxTurns: 32 } as AppConfig;
@@ -359,9 +359,9 @@ describe("观察主题", () => {
 });
 
 describe("雷达调度", () => {
-  it("每个本地日 07:50 之后检查一次，失败半小时后才重试", async () => {
-    const morning = new Date("2026-11-22T23:00:00.000Z");
-    const open = new Date("2026-11-23T02:30:00.000Z");
+  it("每个本地日 09:30 之后检查一次，失败半小时后才重试", async () => {
+    const morning = new Date("2026-11-23T00:29:00.000Z");
+    const open = new Date("2026-11-23T01:30:00.000Z");
     expect(isWatchDue({ status: "active", lastCheckedAt: null, latestFinishedAt: null, now: morning, timeZone: "Asia/Shanghai" })).toBe(false);
     expect(isWatchDue({ status: "active", lastCheckedAt: null, latestFinishedAt: null, now: open, timeZone: "Asia/Shanghai" })).toBe(true);
     expect(isWatchDue({ status: "paused", lastCheckedAt: null, latestFinishedAt: null, now: open, timeZone: "Asia/Shanghai" })).toBe(false);
@@ -379,6 +379,33 @@ describe("雷达调度", () => {
       now: open,
       timeZone: "Asia/Shanghai",
     })).toBe(false);
+    const failedTwice = [0, 1].map((index) => new Date(open.getTime() + index * 40 * 60_000).toISOString());
+    const afterTwo = new Date(open.getTime() + 80 * 60_000);
+    expect(isWatchDue({
+      status: "active",
+      lastCheckedAt: null,
+      latestFinishedAt: failedTwice[1],
+      recentFailedAt: failedTwice,
+      now: afterTwo,
+      timeZone: "Asia/Shanghai",
+    })).toBe(true);
+    const failedThrice = [...failedTwice, new Date(open.getTime() + 80 * 60_000).toISOString()];
+    expect(isWatchDue({
+      status: "active",
+      lastCheckedAt: null,
+      latestFinishedAt: failedThrice[2],
+      recentFailedAt: failedThrice,
+      now: new Date(open.getTime() + 120 * 60_000),
+      timeZone: "Asia/Shanghai",
+    })).toBe(false);
+    expect(isWatchDue({
+      status: "active",
+      lastCheckedAt: null,
+      latestFinishedAt: "2026-11-22T10:00:00.000Z",
+      recentFailedAt: ["2026-11-22T02:00:00.000Z", "2026-11-22T03:00:00.000Z", "2026-11-22T04:00:00.000Z"],
+      now: open,
+      timeZone: "Asia/Shanghai",
+    })).toBe(true);
 
     const database = new InvestmentDatabase(":memory:");
     const candidate = database.watches.insertWatch(draftFromIdea("跟踪存储价格是否转弱。"));
@@ -428,11 +455,153 @@ describe("Agent 立即检查", () => {
         usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, cost: 0, costCurrency: "USD" },
       }),
     });
-    expect(run.coverage.judgment).toBe("agent");
+    expect(run.coverage.judgment).toBe("baseline");
     expect(run.coverage.evidence).toHaveLength(1);
     expect(run.coverage.note).toContain("3/8");
+    expect(run.summary).toBe("已建立基线：本轮登记 1 条证据。");
+    expect(run.coverage.agentNote).toBe("Agent 自主检索后登记证据。");
     expect(database.watches.getWatch(watch.id)?.state.baselineSources).toHaveLength(1);
     expect(database.watches.getWatch(watch.id)?.state.currentNarrative).toContain("DRAM");
+    database.close();
+  });
+
+  it("增量检查把 summary 当结论，校正单独保留，并用叙事更新概览", async () => {
+    const database = new InvestmentDatabase(":memory:");
+    const listed = await proposeIdea(database, config, "跟踪 DRAM 存储周期是否正在见顶。", now);
+    const watch = startTracking(database, listed.candidates.find((item) => item.origin === "user")!.id, now);
+    const agentConfig = { ...config, watchAgentMaxTurns: 8 } as AppConfig;
+    const agentResult = {
+      ok: true,
+      message: "",
+      evidence: [] as EvidenceItem[],
+      queries: ["DRAM 价格 供给"],
+      summary: "已建立基线：本轮登记 1 条证据。",
+      agentNote: "Agent 自主检索后登记证据。",
+      narrativePatch: {
+        currentNarrative: "市场关注 DRAM 供给是否继续扩张。",
+        marketExpectation: "预期未知。",
+        expectationKnown: false,
+        uncertainties: ["扩产节奏口径不一"],
+      },
+      turnCount: 3,
+      searchUsed: true,
+      usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, cost: 0, costCurrency: "USD" },
+    };
+    await checkWatch(database, watch.id, { now, config: agentConfig, database, runAgent: async () => agentResult });
+    const later = new Date("2026-11-21T01:00:00.000Z");
+    const run = await checkWatch(database, watch.id, {
+      now: later,
+      config: agentConfig,
+      database,
+      runAgent: async () => ({
+        ...agentResult,
+        summary: "较上次有实质变化：供给口径被上修。",
+        agentNote: "上轮把维持扩产读成了收缩，这里校正。",
+        narrativePatch: {
+          currentNarrative: "市场开始讨论供给是否已经上修。",
+          marketExpectation: "下季资本开支指引是下一核对点。",
+          expectationKnown: true,
+          uncertainties: ["下季指引是否上修"],
+        },
+      }),
+    });
+    const state = database.watches.getWatch(watch.id)?.state;
+    expect(run.coverage.judgment).toBe("agent");
+    expect(run.summary).toBe("较上次有实质变化：供给口径被上修。");
+    expect(run.coverage.agentNote).toBe("上轮把维持扩产读成了收缩，这里校正。");
+    expect(state?.currentNarrative).toBe("市场开始讨论供给是否已经上修。");
+    expect(state?.marketExpectation).toBe("下季资本开支指引是下一核对点。");
+    expect(state?.expectationKnown).toBe(true);
+    expect(state?.uncertainties).toEqual(["下季指引是否上修"]);
+    database.close();
+  });
+});
+
+describe("删除检查记录", () => {
+  it("删掉失败记录并在删掉最近一次成功后回退检查时间", async () => {
+    const database = new InvestmentDatabase(":memory:");
+    const listed = await proposeIdea(database, config, "我想跟踪 DRAM 存储周期是否正在见顶。", now);
+    const watch = startTracking(database, listed.candidates.find((item) => item.origin === "user")!.id, now);
+    const failed = await checkWatch(database, watch.id, {
+      now,
+      search: async () => ({ ok: false, reason: "unavailable", message: "搜索不可用。", queries: ["DRAM"] }),
+    });
+    const kept = await checkWatch(database, watch.id, {
+      now,
+      search: found([article({
+        title: "美光维持既有扩产计划",
+        url: "https://news.example.com/plan",
+        publisher: "news.example.com",
+        summary: "美光维持既有扩产计划，没有更新投产时间。",
+      })]),
+    });
+    deleteWatchRun(database, watch.id, failed.id);
+    expect(database.watches.listRuns(watch.id).map((run) => run.id)).toEqual([kept.id]);
+    expect(database.watches.getWatch(watch.id)?.lastCheckedAt).toBe(now.toISOString());
+
+    deleteWatchRun(database, watch.id, kept.id);
+    expect(database.watches.listRuns(watch.id)).toHaveLength(0);
+    expect(database.watches.getWatch(watch.id)?.lastCheckedAt).toBeNull();
+
+    const started = database.watches.beginRun(watch.id, {
+      question: watch.question,
+      queries: [],
+      windowStart: now.toISOString(),
+      windowEnd: now.toISOString(),
+    }, {
+      windowStart: now.toISOString(),
+      windowEnd: now.toISOString(),
+      queries: [],
+      resultCount: 0,
+      newCount: 0,
+      search: "ok",
+      judgment: "skipped",
+      note: "",
+    });
+    expect("runId" in started).toBe(true);
+    if (!("runId" in started)) return;
+    expect(() => deleteWatchRun(database, watch.id, started.runId)).toThrow(WatchError);
+    expect(database.watches.getRun(watch.id, started.runId)?.status).toBe("running");
+    database.close();
+  });
+
+  it("一次删除多条已结束记录，碰到进行中的则整批不动", async () => {
+    const database = new InvestmentDatabase(":memory:");
+    const listed = await proposeIdea(database, config, "我想跟踪 DRAM 存储周期是否正在见顶。", now);
+    const watch = startTracking(database, listed.candidates.find((item) => item.origin === "user")!.id, now);
+    const first = await checkWatch(database, watch.id, {
+      now,
+      search: async () => ({ ok: false, reason: "unavailable", message: "搜索不可用。", queries: ["DRAM"] }),
+    });
+    const second = await checkWatch(database, watch.id, {
+      now: new Date(now.getTime() + 60_000),
+      search: async () => ({ ok: false, reason: "error", message: "检索失败。", queries: ["DRAM"] }),
+    });
+    deleteWatchRuns(database, watch.id, [first.id, second.id, first.id]);
+    expect(database.watches.listRuns(watch.id)).toHaveLength(0);
+
+    const again = await checkWatch(database, watch.id, {
+      now: new Date(now.getTime() + 120_000),
+      search: async () => ({ ok: false, reason: "unavailable", message: "搜索不可用。", queries: ["DRAM"] }),
+    });
+    const started = database.watches.beginRun(watch.id, {
+      question: watch.question,
+      queries: [],
+      windowStart: now.toISOString(),
+      windowEnd: now.toISOString(),
+    }, {
+      windowStart: now.toISOString(),
+      windowEnd: now.toISOString(),
+      queries: [],
+      resultCount: 0,
+      newCount: 0,
+      search: "ok",
+      judgment: "skipped",
+      note: "",
+    });
+    if (!("runId" in started)) throw new Error("检查没有开始");
+    expect(() => deleteWatchRuns(database, watch.id, [again.id, started.runId])).toThrow(/正在进行/);
+    expect(database.watches.listRuns(watch.id).map((run) => run.id).sort()).toEqual([again.id, started.runId].sort());
     database.close();
   });
 });
