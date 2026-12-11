@@ -4,6 +4,8 @@ import { collectLiveSources, parseTavilyToolResult, stableSourceId, type McpSear
 import { resolveAiMode, resolveMarketMode } from "../src/briefings/task-definitions.js";
 import { InvestmentDatabase } from "../src/storage/database.js";
 import type { BriefingTaskDefinition, SourceItem } from "../src/briefings/types.js";
+import type { McpServerRecord } from "../src/storage/database.js";
+import type { TavilyKeyPool } from "../src/tavily/pool.js";
 
 describe("briefing modes", () => {
   it("uses Beijing local time for market sessions", () => {
@@ -96,10 +98,31 @@ describe("Tavily MCP collection", () => {
       buildPrompt: () => "",
     };
 
+    const server: McpServerRecord = {
+      id: "tavily",
+      name: "Tavily Search",
+      endpoint: "https://mcp.tavily.com/mcp/",
+      enabled: true,
+      apiKey: "secret-key",
+      apiKeysJson: JSON.stringify(["secret-key"]),
+      authQueryParam: "tavilyApiKey",
+      description: "",
+      briefingSearch: true,
+      tools: [],
+      lastError: null,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const pool = {
+      pickKey: () => "secret-key",
+      keysForRetry: (key: string) => [key],
+      recordUse: () => {},
+      markExhausted: () => {},
+    } as unknown as TavilyKeyPool;
     const sources = await collectLiveSources(
       definition,
-      "https://mcp.tavily.com/mcp/",
-      "secret-key",
+      server,
+      pool,
       5,
       new Date("2026-07-20T01:00:00Z"),
       (url) => { endpoint = url.toString(); return fakeClient; },

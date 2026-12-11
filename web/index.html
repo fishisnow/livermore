@@ -168,7 +168,9 @@
       </section>
 
       <section class="charts-page" aria-label="图表">
-        <p class="chart-grid-key">网格 40px，粗线 200px</p>
+        <button type="button" class="icon-button chart-organize-btn" id="chart-organize" aria-label="整理图表布局" title="整理图表布局">
+          <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>
+        </button>
         <div class="chart-expand-backdrop" id="chart-expand-backdrop" hidden></div>
         <div class="chart-grid" id="chart-grid"></div>
       </section>
@@ -234,6 +236,8 @@
             <th scope="col">指数</th>
             <th scope="col">日线点位</th>
             <th scope="col">日涨跌幅</th>
+            <th scope="col" class="col-flow">成交额</th>
+            <th scope="col" class="col-flow">主力净流入</th>
             <th scope="col">分时</th>
             <th scope="col">趋势</th>
           </tr>
@@ -374,7 +378,19 @@
           <input id="mcp-id" type="hidden">
           <input id="mcp-mode" type="hidden">
           <strong class="mcp-form-title" id="mcp-form-title">配置 MCP</strong>
-          <label id="mcp-api-key-field">API Key<input id="mcp-api-key" name="apiKey" type="password" maxlength="500" autocomplete="off" placeholder="API Key"></label>
+          <div id="mcp-tavily-keys-field" class="mcp-tavily-keys" hidden>
+            <div class="tavily-keys-head">
+              <span>已保存 Key</span>
+              <strong id="tavily-keys-count">0</strong>
+            </div>
+            <ul id="tavily-keys-list" class="tavily-keys-list"></ul>
+            <p class="tavily-keys-hint">完整密钥不会显示，仅展示首尾字符；删除后保存生效，新增 Key 在下方添加。</p>
+            <label class="tavily-key-add-label">新增 Key
+              <input id="tavily-key-add" type="password" autocomplete="off" placeholder="粘贴 Tavily API Key">
+            </label>
+            <button class="secondary-action" id="tavily-key-add-btn" type="button">加入待保存列表</button>
+          </div>
+          <label id="mcp-api-key-field">API Key 账号池<textarea id="mcp-api-key" name="apiKey" rows="4" maxlength="5000" autocomplete="off" placeholder="一行一个 Key，也可用逗号或分号分隔"></textarea></label>
           <label id="mcp-json-field" hidden>JSON<textarea id="mcp-json" name="config" rows="10" spellcheck="false"></textarea></label>
           <div class="mcp-form-actions">
             <button class="primary-action" type="submit">保存</button>
@@ -387,6 +403,18 @@
         <div id="tool-ledger" class="ledger-list"></div>
       </details>
     </div>
+  </dialog>
+
+  <dialog id="tavily-probe-dialog" class="tavily-probe-dialog">
+    <div class="dialog-head">
+      <div>
+        <p class="eyebrow">Tavily</p>
+        <h2>Tavily Key 检测</h2>
+      </div>
+      <button class="icon-button" id="close-tavily-probe" type="button" aria-label="关闭">×</button>
+    </div>
+    <p id="tavily-probe-summary" class="tavily-probe-summary"></p>
+    <div id="tavily-probe-list" class="tavily-probe-list"></div>
   </dialog>
 
   <dialog id="trend-dialog" class="trend-dialog">

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadConfig } from "../src/config.js";
 import { InvestmentDatabase } from "../src/storage/database.js";
+import { createCustomResearchTask, defaultTaskSettings } from "../src/tasks/task-settings.js";
 import { createRuntimeTools, listSkillDescriptors } from "../src/tools/runtime-tools.js";
 
 describe("interactive Agent runtime tools", () => {
@@ -38,6 +39,69 @@ describe("interactive Agent runtime tools", () => {
     const text = result.content.find((item) => item.type === "text")?.text;
     expect(text).toContain(runId);
     expect(text).toContain('"sourceCount": 4');
+    expect(text).toContain('"title": "每日市场简报"');
+    database.close();
+  });
+
+  it("lists custom research tasks and filters their runs by title", async () => {
+    const database = new InvestmentDatabase(":memory:");
+    const created = createCustomResearchTask(database, {
+      ...defaultTaskSettings("custom-draft"),
+      title: "A股主力流入前十",
+      enabled: true,
+      times: [{ time: "15:30", mode: "research" }],
+    });
+    const runId = database.startRun({
+      task: created.task,
+      mode: "research",
+      scheduledAt: "2026-12-08T07:30:00.000Z",
+      idempotencyKey: `${created.task}:2026-12-08:15:30`,
+    });
+    database.succeedRun({
+      runId,
+      reportPath: "/tmp/custom-report.md",
+      sourceCount: 6,
+      warningCount: 0,
+      usage: {
+        inputTokens: 10,
+        outputTokens: 20,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        cost: 0,
+        costCurrency: "CNY",
+      },
+    });
+
+    const tools = createRuntimeTools(loadConfig({ TAVILY_MCP_ENABLED: "false" }), database);
+    const catalog = await tools.find((item) => item.name === "list_research_tasks")!.execute("tool-call", {});
+    const catalogText = catalog.content.find((item) => item.type === "text")?.text ?? "";
+    expect(catalogText).toContain("A股主力流入前十");
+    expect(catalogText).toContain(created.task);
+    expect(catalogText).toContain('"kind": "custom"');
+
+    const byTitle = await tools.find((item) => item.name === "list_task_runs")!.execute("tool-call", {
+      task: "A股主力流入前十",
+      limit: 5,
+    });
+    const byTitleText = byTitle.content.find((item) => item.type === "text")?.text ?? "";
+    expect(byTitleText).toContain(runId);
+    expect(byTitleText).toContain('"title": "A股主力流入前十"');
+
+    const byId = await tools.find((item) => item.name === "list_task_runs")!.execute("tool-call", {
+      task: created.task,
+      limit: 5,
+    });
+    expect(byId.content.find((item) => item.type === "text")?.text).toContain(runId);
+
+    const missing = await tools.find((item) => item.name === "list_task_runs")!.execute("tool-call", {
+      task: "不存在的研究任务",
+    });
+    expect("isError" in missing && missing.isError).toBe(true);
+    expect(missing.content[0]).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("list_research_tasks"),
+    });
     database.close();
   });
 

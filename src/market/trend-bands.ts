@@ -13,8 +13,10 @@ export type Ma5Position = "above" | "below";
 
 export interface TrendChartModel {
   intraday?: boolean;
-  linePrices?: number[];
+  linePrices?: Array<number | null>;
   vwap?: Array<number | null>;
+  /** 分时横轴需要显示的时刻，值为轴上的文案。 */
+  intradayAxisLabels?: Record<string, string>;
   prevClose?: number | null;
   dates: string[];
   candles: Array<[number, number, number, number]>;
@@ -53,23 +55,78 @@ export interface IntradayPoint {
   turnover: number;
 }
 
-export function buildIntradayTrendChart(points: IntradayPoint[]): TrendChartModel {
+export type IntradayMarket = "cn" | "hk" | "us";
+
+const INTRADAY_SESSIONS: Record<IntradayMarket, Array<[string, string]>> = {
+  // 午休两端重合：A 股 11:30/13:00，港股 12:00/13:00。下午第一笔从 13:01 开始。
+  cn: [["09:30", "11:30"], ["13:01", "15:00"]],
+  hk: [["09:30", "12:00"], ["13:01", "16:00"]],
+  us: [["09:30", "16:00"]],
+};
+
+const INTRADAY_AXIS: Record<IntradayMarket, Record<string, string>> = {
+  cn: { "09:30": "09:30", "10:30": "10:30", "11:30": "11:30/13:00", "14:00": "14:00", "15:00": "15:00" },
+  hk: { "09:30": "09:30", "10:30": "10:30", "12:00": "12:00/13:00", "14:00": "14:00", "16:00": "16:00" },
+  us: { "09:30": "09:30", "11:00": "11:00", "12:30": "12:30", "14:00": "14:00", "16:00": "16:00" },
+};
+
+export function intradayMarketOf(code: string | undefined): IntradayMarket {
+  if (code?.startsWith("HK.")) return "hk";
+  if (code?.startsWith("US.")) return "us";
+  return "cn";
+}
+
+/** 午休后的 13:00 与上午收盘重合，画到下午第一分钟 13:01。 */
+function intradaySlotMinute(market: IntradayMarket, minute: string): string {
+  if ((market === "cn" || market === "hk") && minute === "13:00") return "13:01";
+  return minute;
+}
+
+export function intradaySessionMinutes(market: IntradayMarket): string[] {
+  const minutes: string[] = [];
+  for (const [start, end] of INTRADAY_SESSIONS[market]) {
+    const [startHour, startMinute] = start.split(":").map(Number);
+    const [endHour, endMinute] = end.split(":").map(Number);
+    let cursor = startHour! * 60 + startMinute!;
+    const last = endHour! * 60 + endMinute!;
+    while (cursor <= last) {
+      const hour = Math.floor(cursor / 60);
+      const minute = cursor % 60;
+      minutes.push(`${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`);
+      cursor += 1;
+    }
+  }
+  return minutes;
+}
+
+export function buildIntradayTrendChart(points: IntradayPoint[], code?: string): TrendChartModel {
   if (points.length === 0) throw new Error("暂无分时数据。");
-  const dates = points.map((point) => point.time);
-  const linePrices = points.map((point) => point.price);
-  const vwap = points.map((point) => point.avgPrice);
-  const candles = points.map((point) => [point.price, point.price, point.price, point.price] as [number, number, number, number]);
-  const volumes = points.map((point) => point.volume);
-  const turnovers = points.map((point) => point.turnover);
-  const emptyLine = () => new Array<number | null>(points.length).fill(null);
-  const first = points[0]!.price;
-  const last = points.at(-1)!.price;
+  const market = intradayMarketOf(code);
+  const session = intradaySessionMinutes(market);
+  const slots = new Set(session);
+  const day = points[0]!.time.slice(0, 10);
+  const byMinute = new Map<string, IntradayPoint>();
+  for (const point of points) {
+    const minute = intradaySlotMinute(market, point.time.slice(11, 16));
+    if (slots.has(minute)) byMinute.set(minute, point);
+  }
+  const dates = session.map((minute) => `${day} ${minute}:00`);
+  const linePrices = session.map((minute) => byMinute.get(minute)?.price ?? null);
+  const vwap = session.map((minute) => byMinute.get(minute)?.avgPrice ?? null);
+  const candles = linePrices.map((price) => [price ?? 0, price ?? 0, price ?? 0, price ?? 0] as [number, number, number, number]);
+  const volumes = session.map((minute) => byMinute.get(minute)?.volume ?? 0);
+  const turnovers = session.map((minute) => byMinute.get(minute)?.turnover ?? 0);
+  const emptyLine = () => new Array<number | null>(session.length).fill(null);
+  const traded = linePrices.filter((price): price is number => price != null);
+  const first = traded[0] ?? points[0]!.price;
+  const last = traded.at(-1) ?? points.at(-1)!.price;
   const direction: TrendDirection | null = last > first ? "up" : last < first ? "down" : "flat";
   return {
     intraday: true,
     linePrices,
     vwap,
     prevClose: vwap.find((value) => value != null) ?? first,
+    intradayAxisLabels: INTRADAY_AXIS[market],
     dates,
     candles,
     volumes,

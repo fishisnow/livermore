@@ -2,8 +2,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { AppConfig } from "../config.js";
 import { resolveBriefingMcp } from "../mcp/registry.js";
+import type { HttpMcpSession } from "../mcp/http-mcp.js";
 import { parseTavilyToolResult, stableSourceId } from "../briefings/source-provider.js";
-import type { InvestmentDatabase } from "../storage/database.js";
+import type { InvestmentDatabase, McpServerRecord } from "../storage/database.js";
+import { withTavilyMcpPool } from "../tavily/mcp.js";
+import { getTavilyKeyPool } from "../tavily/pool.js";
+import type { TavilyKeyPool } from "../tavily/pool.js";
 import type { EvidenceItem, SearchOutcome, WatchRecord } from "./types.js";
 
 interface SearchClient {
@@ -14,24 +18,32 @@ interface SearchClient {
 }
 
 export async function searchRecent(input: {
-  mcpUrl: string;
-  apiKey: string;
+  server: McpServerRecord;
+  pool: TavilyKeyPool;
   queries: string[];
   maxResults: number;
   now: Date;
   createClient?: (endpoint: URL) => SearchClient;
 }): Promise<EvidenceItem[]> {
-  const endpoint = new URL(input.mcpUrl);
-  if (!endpoint.searchParams.has("tavilyApiKey")) endpoint.searchParams.set("tavilyApiKey", input.apiKey);
-  const client = (input.createClient ?? createClient)(endpoint);
+  const create = (endpoint: URL): HttpMcpSession => {
+    const client = (input.createClient ?? createClient)(endpoint);
+    return {
+      connect: () => client.connect(),
+      listToolDescriptors: async () => {
+        const names = await client.listTools();
+        return names.map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } }));
+      },
+      callTool: (name, args) => client.callTool(name, args),
+      close: () => client.close(),
+    };
+  };
   const collected: EvidenceItem[] = [];
-  try {
-    await client.connect();
-    const tools = await client.listTools();
+  await withTavilyMcpPool(input.server, input.pool, async (session) => {
+    const tools = (await session.listToolDescriptors()).map((tool) => tool.name);
     const searchTool = ["tavily_search", "tavily-search"].find((name) => tools.includes(name));
     if (!searchTool) throw new Error("搜索服务没有提供检索工具。");
     for (const query of input.queries.slice(0, 3)) {
-      const response = await client.callTool(searchTool, {
+      const response = await session.callTool(searchTool, {
         query,
         topic: "general",
         time_range: "day",
@@ -42,9 +54,7 @@ export async function searchRecent(input: {
       if (response.isError) throw new Error(`检索失败：${textContent(response.content)}`);
       collected.push(...evidenceFromResults(parseTavilyToolResult(response.content)));
     }
-  } finally {
-    await client.close();
-  }
+  }, create);
   return dedupeEvidence(collected);
 }
 
@@ -69,14 +79,14 @@ export function evidenceFromResults(results: Array<{ title?: string; url?: strin
 export function createWatchSearch(config: AppConfig, database: InvestmentDatabase) {
   return async (watch: WatchRecord): Promise<SearchOutcome> => {
     const queries = watch.scope.queries.length > 0 ? watch.scope.queries : [watch.question];
-    const resolution = resolveBriefingMcp(database.listMcpServers());
+    const resolution = resolveBriefingMcp(database.listMcpServers(), config, database);
     if (resolution.state !== "ready") {
       return { ok: false, reason: "unavailable", message: unavailableSearchMessage(resolution.state), queries };
     }
     try {
       const items = await searchRecent({
-        mcpUrl: resolution.endpoint,
-        apiKey: resolution.apiKey,
+        server: resolution.server,
+        pool: getTavilyKeyPool(database, config),
         queries,
         maxResults: Math.min(config.searchMaxResults, 8),
         now: new Date(),

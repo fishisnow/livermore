@@ -1,5 +1,8 @@
 let chart = null;
 
+const INTRADAY_PRICE = "#2f6fed";
+const INTRADAY_AVERAGE = "#e6a817";
+
 const BANDS = {
   shortUp: "#2896FF",
   shortDown: "#0000FF",
@@ -14,6 +17,7 @@ export function renderTrendChart(container, model, options) {
   if (!chart || chart.getDom() !== container) {
     chart?.dispose();
     chart = window.echarts.init(container);
+    bindTrackpadPan(chart);
   }
   chart.setOption(chartOption(model, options), true);
   fitPriceScale(chart, model);
@@ -129,12 +133,7 @@ function chartOption(model, options) {
     yAxis: showActivity
       ? [priceAxis(colors), { gridIndex: 1, scale: true, axisLabel: { show: false }, splitLine: { show: false } }]
       : [priceAxis(colors)],
-    dataZoom: [{
-      type: "inside",
-      xAxisIndex: showActivity ? [0, 1] : [0],
-      start: zoomStart,
-      end: 100,
-    }],
+    dataZoom: insideDataZoom(showActivity, zoomStart, 100),
     series,
   };
 }
@@ -144,26 +143,30 @@ function intradayOption(model, options, colors) {
   const vwap = model.vwap ?? [];
   const activity = trendActivity(model, options.turnoverOnly);
   const showActivity = options.showVolume && activity;
+  const priceColor = options.moyu ? colors.up : INTRADAY_PRICE;
+  const averageColor = options.moyu ? colors.muted : INTRADAY_AVERAGE;
   const series = [
     {
       type: "line",
-      name: "分时",
+      name: "股价",
       data: prices,
       smooth: true,
       showSymbol: false,
-      lineStyle: { width: 2, color: colors.up },
-      areaStyle: { color: colors.up, opacity: 0.12 },
+      connectNulls: false,
+      lineStyle: { width: 2, color: priceColor },
+      areaStyle: { color: priceColor, opacity: options.moyu ? 0.08 : 0.12 },
       z: 3,
     },
   ];
-  if (options.showBands && vwap.some((value) => value != null)) {
+  if (vwap.some((value) => value != null)) {
     series.push({
       type: "line",
-      name: "均价",
+      name: "分时",
       data: vwap,
       smooth: true,
       showSymbol: false,
-      lineStyle: { width: 1.5, color: colors.ma5 },
+      connectNulls: false,
+      lineStyle: { width: 1.5, color: averageColor },
       z: 2,
     });
   }
@@ -197,6 +200,7 @@ function intradayOption(model, options, colors) {
       backgroundColor: colors.tooltip,
       borderColor: colors.line,
       textStyle: { color: colors.ink, fontSize: 12 },
+      formatter: (params) => intradayTooltip(params, model, colors, activity),
     },
     grid: showActivity
       ? [
@@ -205,14 +209,59 @@ function intradayOption(model, options, colors) {
         ]
       : [{ left: 12, right: 58, top: 16, bottom: 36 }],
     xAxis: showActivity
-      ? [categoryAxis(model.dates, colors, true), categoryAxis(model.dates, colors, true, 1)]
-      : [categoryAxis(model.dates, colors, true)],
+      ? [intradayCategoryAxis(model, colors, true), intradayCategoryAxis(model, colors, false, 1)]
+      : [intradayCategoryAxis(model, colors, true)],
     yAxis: showActivity
       ? [priceAxis(colors), { gridIndex: 1, scale: true, axisLabel: { show: false }, splitLine: { show: false } }]
       : [priceAxis(colors)],
-    dataZoom: [{ type: "inside", xAxisIndex: showActivity ? [0, 1] : [0], start: 0, end: 100 }],
+    dataZoom: insideDataZoom(showActivity, 0, 100),
     series,
   };
+}
+
+/** 触控板/滚轮：左右滑平移时间轴；按住 Ctrl/⌘ + 滚轮缩放。 */
+function insideDataZoom(showActivity, start, end) {
+  return [{
+    type: "inside",
+    xAxisIndex: showActivity ? [0, 1] : [0],
+    start,
+    end,
+    filterMode: "filter",
+    zoomOnMouseWheel: "ctrl",
+    moveOnMouseWheel: false,
+    moveOnMouseMove: true,
+    preventDefaultMouseMove: true,
+  }];
+}
+
+function bindTrackpadPan(chart) {
+  const zr = chart.getZr();
+  const onWheel = (event) => {
+    const native = event?.event;
+    if (!native || native.ctrlKey || native.metaKey) return;
+    const dx = native.deltaX;
+    const dy = native.deltaY;
+    if (!dx || Math.abs(dx) <= Math.abs(dy) * 0.6) return;
+    native.preventDefault();
+    const opt = chart.getOption().dataZoom?.[0];
+    if (!opt) return;
+    const span = (opt.end ?? 100) - (opt.start ?? 0);
+    const shift = (dx / Math.max(chart.getWidth(), 1)) * span;
+    let nextStart = (opt.start ?? 0) + shift;
+    let nextEnd = (opt.end ?? 100) + shift;
+    if (nextStart < 0) {
+      nextEnd -= nextStart;
+      nextStart = 0;
+    }
+    if (nextEnd > 100) {
+      nextStart -= nextEnd - 100;
+      nextEnd = 100;
+    }
+    if (nextStart < 0) nextStart = 0;
+    chart.dispatchAction({ type: "dataZoom", start: nextStart, end: nextEnd, dataZoomIndex: 0 });
+  };
+  zr.off("mousewheel", onWheel);
+  zr.on("mousewheel", onWheel);
 }
 
 function line(name, data, color, z) {
@@ -249,6 +298,20 @@ function stick(name, data, color) {
   };
 }
 
+function intradayCategoryAxis(model, colors, showLabel, gridIndex) {
+  const axis = categoryAxis(model.dates, colors, showLabel, gridIndex);
+  const labels = model.intradayAxisLabels ?? {};
+  axis.axisLabel = {
+    show: showLabel,
+    color: colors.muted,
+    fontSize: 11,
+    interval: 0,
+    hideOverlap: false,
+    formatter: (value) => labels[String(value).slice(11, 16)] ?? "",
+  };
+  return axis;
+}
+
 function categoryAxis(dates, colors, showLabel, gridIndex) {
   return {
     type: "category",
@@ -272,7 +335,7 @@ function priceAxis(colors) {
 
 function fitPriceScale(chart, model) {
   if (model.intraday) {
-    const prices = model.linePrices ?? [];
+    const prices = (model.linePrices ?? []).filter((value) => typeof value === "number");
     if (!prices.length) return;
     let min = Math.min(...prices);
     let max = Math.max(...prices);
@@ -306,6 +369,29 @@ function fitPriceScale(chart, model) {
   if (!Number.isFinite(min) || !Number.isFinite(max) || min === max) return;
   const pad = (max - min) * 0.08;
   chart.setOption({ yAxis: [{ min: min - pad, max: max + pad }] });
+}
+
+function intradayTooltip(params, model, colors, activity) {
+  const rows = Array.isArray(params) ? params : [params];
+  const row = rows.find((item) => item.seriesName === "股价") ?? rows[0];
+  if (!row) return "";
+  const price = Number(row.data);
+  if (!Number.isFinite(price)) return "";
+  const base = Number(model.prevClose);
+  const change = Number.isFinite(base) && base > 0 ? ((price - base) / base) * 100 : null;
+  const tone = change == null ? colors.ink : change >= 0 ? colors.up : colors.down;
+  const avg = model.vwap?.[row.dataIndex];
+  const amount = activity?.values[row.dataIndex];
+  const changeText = change == null ? "—" : `${change >= 0 ? "+" : ""}${change.toFixed(2)}%`;
+  return [
+    `<div style="min-width:168px">`,
+    `<strong>${model.dates[row.dataIndex] ?? ""}</strong>`,
+    rowText("价格", formatPrice(price), tone),
+    rowText("涨跌幅", changeText, tone),
+    avg != null ? rowText("均价", formatPrice(avg), colors.ink) : "",
+    activity && amount != null ? rowText(activity.label, formatActivity(amount) + activity.unit, colors.ink) : "",
+    `</div>`,
+  ].join("");
 }
 
 function tooltip(params, model, colors, activity) {

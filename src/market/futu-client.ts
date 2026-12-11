@@ -34,6 +34,13 @@ export const futuRtDataScriptPath = path.join(
   "quote",
   "get_rt_data.py",
 );
+export const futuMainInflowScriptPath = path.join(
+  projectSkillsDirectory,
+  "futuapi",
+  "scripts",
+  "quote",
+  "get_main_inflows.py",
+);
 export const futuIndicatorScriptPath = path.join(
   projectSkillsDirectory,
   "futuapi",
@@ -396,6 +403,27 @@ export async function queryFutuHistoryKline(
     const turnover = positiveNumber(row.turnover) ?? 0;
     return [{ date, open, high, low, close, volume: Number.isFinite(volume) ? volume : 0, turnover }];
   });
+}
+
+/** 港股、美股主力净流入：特大单净额 + 大单净额。代码失败时该只为 null。 */
+export async function queryFutuMainNetInflows(
+  config: AppConfig,
+  codes: string[],
+): Promise<Map<string, number | null>> {
+  const unique = [...new Set(codes.map((code) => code.trim()).filter(Boolean))];
+  const result = new Map<string, number | null>();
+  if (unique.length === 0) return result;
+  const output = await runFutuScript(config, futuMainInflowScriptPath, unique, 45_000);
+  const parsed = parseJson<{ flows?: Array<{ code?: string; mainInFlow?: number | null }> }>(
+    output,
+    "Futu main inflow",
+  );
+  for (const row of parsed.flows ?? []) {
+    if (!row.code) continue;
+    const value = row.mainInFlow;
+    result.set(row.code, typeof value === "number" && Number.isFinite(value) ? value : null);
+  }
+  return result;
 }
 
 async function readDailyKlines(config: AppConfig, code: string): Promise<FutuKlineRow[]> {

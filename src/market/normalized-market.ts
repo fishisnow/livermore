@@ -53,6 +53,17 @@ export function toFutuSecurityCode(value: string): string | undefined {
   return match ? `${match[2]}.${match[1]}` : undefined;
 }
 
+/** 持仓实时报价代码。沪深港沿用富途交易所前缀；纯字母代码按美股处理。 */
+export function portfolioQuoteCode(value: string): string | undefined {
+  const direct = toFutuSecurityCode(value);
+  if (direct) return direct;
+  const normalized = normalizeSecurityCode(value);
+  if (!normalized || isMainlandSecurity(normalized)) return undefined;
+  if (/^US\.[A-Z0-9.]{1,16}$/.test(normalized)) return normalized;
+  if (/^[A-Z][A-Z0-9.]{0,12}$/.test(normalized)) return `US.${normalized}`;
+  return undefined;
+}
+
 function canonicalCode(digits: string, exchange: string): string {
   if (exchange === "HK") {
     const significant = digits.replace(/^0+/, "") || "0";

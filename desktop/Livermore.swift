@@ -18,6 +18,7 @@ struct LivermoreApplication {
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
+    private var portfolioBar: PortfolioBarController?
     private var traceWindows: [NSWindow] = []
     private var settingsWindow: NSWindow?
     private var settingsFields: [String: NSTextField] = [:]
@@ -48,6 +49,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var logURL: URL { workspace.appendingPathComponent("data/runtime/desktop.log") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Read before the status item is created. On a full menu bar, Control Center
+        // otherwise clips the item even when System Settings allows it.
+        UserDefaults.standard.set(true, forKey: "NSStatusItemForceNeverClip")
         // A second launch focuses the existing instance instead of starting another backend.
         if let other = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "com.livermore.desktop")
             .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
@@ -123,6 +127,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if !isSmokeTest { window.setFrameAutosaveName("LivermoreMainWindowV2") }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        portfolioBar = PortfolioBarController(origin: origin, mainWindow: window) { [weak self] view in
+            self?.showMain()
+            self?.webView.evaluateJavaScript("void window.livermoreUI?.setView('\(view)')")
+        }
+        portfolioBar?.install()
         showProgress("正在启动本地 Agent…")
     }
 
@@ -154,6 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let radar = view.addItem(withTitle: "雷达", action: #selector(navigateWorkspace(_:)), keyEquivalent: "5")
         radar.tag = 4; radar.target = self
         view.addItem(.separator())
+        view.addItem(withTitle: "持仓行情", action: #selector(togglePortfolioBar), keyEquivalent: "").target = self
         view.addItem(withTitle: "切换侧边栏", action: #selector(toggleSidebar), keyEquivalent: "\\").target = self
         view.addItem(withTitle: "切换任务检查栏", action: #selector(toggleInspector), keyEquivalent: "").target = self
         let viewItem = NSMenuItem(); viewItem.submenu = view; menu.addItem(viewItem)
@@ -280,6 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
     @objc private func showMain() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+    @objc private func togglePortfolioBar() { portfolioBar?.toggle() }
     @objc private func newConversation() { showMain(); webView.evaluateJavaScript("window.livermoreUI?.newConversation()") }
     @objc private func toggleSidebar() { webView.evaluateJavaScript("window.livermoreUI?.toggleSidebar()") }
     @objc private func toggleInspector() { webView.evaluateJavaScript("window.livermoreUI?.toggleInspector()") }

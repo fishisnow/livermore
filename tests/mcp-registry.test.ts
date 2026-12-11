@@ -83,7 +83,8 @@ describe("MCP registry", () => {
       async callTool() { return { content: [] }; },
       async close() {},
     };
-    await refreshMcpServerTools(database, "tavily", () => fake);
+    const refreshed = await refreshMcpServerTools(database, "tavily", () => fake);
+    expect(refreshed.tavilyKeyProbe).toBeDefined();
     expect(createMcpAgentTools(database.listMcpServers()).map((tool) => tool.name)).toEqual(["tavily_search"]);
     updateMcpServer(database, "tavily", { enabled: false });
     expect(createMcpAgentTools(database.listMcpServers())).toEqual([]);

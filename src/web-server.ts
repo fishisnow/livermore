@@ -9,7 +9,17 @@ import { createLivermoreChatAgent } from "./chat/livermore-chat-agent.js";
 import { loadConfig } from "./config.js";
 import { observeAgent, Telemetry } from "./observability/telemetry.js";
 import { databasePath, nodeEntrypointArguments, projectRoot, reportsDirectory, resourceRoot, webDirectory } from "./project-paths.js";
-import { holdingTrendReversal, isTrendKtype, loadHoldingTrend, loadHoldingTrends, loadIndexTrend, loadMarketIndices } from "./market/portfolio-trend.js";
+import {
+  holdingTrendReversal,
+  isTrendKtype,
+  loadHoldingTrend,
+  loadHoldingTrends,
+  loadIndexTrend,
+  loadMarketIndexFundFlows,
+  loadMarketIndexIntraday,
+  loadMarketIndices,
+  loadMarketIndicesCore,
+} from "./market/portfolio-trend.js";
 import { InvestmentDatabase } from "./storage/database.js";
 import type { PortfolioPositionInput, TaskName } from "./storage/database.js";
 import { createReportTool } from "./tools/report-tool.js";
@@ -17,11 +27,14 @@ import { createRuntimeTools, listSkillDescriptors } from "./tools/runtime-tools.
 import { getTaskSettings, isTaskName, saveTaskSettings, scheduleDescription, taskNames, taskTitles, taskModes, defaultTaskPrompt, TaskSettingsError } from "./tasks/task-settings.js";
 import { notificationPreview } from "./notifications/macos-channel.js";
 import { createCustomResearchTask, defaultTaskSettings, isBuiltinTaskName, listTaskNames, modesForTask, titleForTask } from "./tasks/task-settings.js";
+import { noteChatTranscriptCut, promptChat } from "./chat/compaction.js";
 import { ChatSessionError, PersistentChatSessions, transcriptBeforeUserTurn, visibleChatMessages } from "./chat/persistent-sessions.js";
 import { queryJiucaishuoEquityBond } from "./market/jiucaishuo-equity-bond.js";
+import { queryIndustryPanorama } from "./market/market-breadth-proxy.js";
 import { queryJiucaishuoFearGreed } from "./market/jiucaishuo-fear-greed.js";
 import { queryAshareRiseFall } from "./market/futu-rise-fall.js";
 import { queryNationalTeamFlow } from "./market/national-team-etf-flow.js";
+import { loadPortfolioBarQuotes } from "./market/portfolio-bar.js";
 import { entryAtrStop } from "./portfolio/entry-stop.js";
 import { PortfolioQuoteWatch } from "./market/portfolio-quote-watch.js";
 import { MessageCenter } from "./notifications/message-center.js";
@@ -105,7 +118,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       agent: {
         provider: config.provider,
         model: config.model,
-        tavily: resolveBriefingMcp(database.listMcpServers()).state === "ready",
+        tavily: resolveBriefingMcp(database.listMcpServers(), config, database).state === "ready",
         skillCount: capabilities.skills.length,
         mcpCount: capabilities.mcps.filter((item) => item.status === "configured").length,
         toolCount: capabilities.tools.length,
@@ -152,7 +165,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   } else if (url.pathname === "/api/mcp" && request.method === "POST") {
     const created = createMcpServer(database, await readJsonBody(request));
     sessions.dropIdleAgents();
-    sendJson(response, 201, toPublicMcp(created));
+    sendJson(response, 201, toPublicMcp(created, { database, config }));
   } else if (url.pathname.startsWith("/api/mcp/")) {
     const [id, action] = url.pathname.slice("/api/mcp/".length).split("/");
     if (!id || action && action !== "refresh") return sendJson(response, 404, { error: "Not found." });
@@ -164,12 +177,15 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (request.method === "PATCH" && !action) {
       const updated = updateMcpServer(database, decodeURIComponent(id), await readJsonBody(request));
       sessions.dropIdleAgents();
-      return sendJson(response, 200, toPublicMcp(updated));
+      return sendJson(response, 200, toPublicMcp(updated, { database, config }));
     }
     if (request.method === "POST" && action === "refresh") {
-      const updated = await refreshMcpServerTools(database, decodeURIComponent(id));
+      const outcome = await refreshMcpServerTools(database, decodeURIComponent(id), undefined, config);
       sessions.dropIdleAgents();
-      return sendJson(response, 200, toPublicMcp(updated));
+      return sendJson(response, 200, {
+        ...toPublicMcp(outcome.server, { database, config }),
+        ...(outcome.tavilyKeyProbe ? { keyProbe: outcome.tavilyKeyProbe } : {}),
+      });
     }
     sendJson(response, 405, { error: "Method not allowed." });
   } else if (request.method === "GET" && url.pathname === "/api/charts/fear-greed") {
@@ -185,11 +201,19 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     sendJson(response, 200, await queryNationalTeamFlow());
   } else if (request.method === "GET" && url.pathname === "/api/charts/rise-fall") {
     sendJson(response, 200, await queryAshareRiseFall({ config }));
+  } else if (request.method === "GET" && url.pathname === "/api/charts/industry-panorama") {
+    const limit = Number.parseInt(url.searchParams.get("limit")?.trim() || "1", 10);
+    sendJson(response, 200, await queryIndustryPanorama({ limit: Number.isFinite(limit) ? limit : 1 }));
   } else if (request.method === "GET" && url.pathname === "/api/portfolio/trends") {
     const trends = await loadHoldingTrends(config, database.listPositions());
     sendJson(response, 200, { trends });
   } else if (request.method === "GET" && url.pathname === "/api/indices") {
-    sendJson(response, 200, { indices: await loadMarketIndices(config) });
+    const refresh = url.searchParams.get("refresh") === "1";
+    sendJson(response, 200, { indices: await loadMarketIndicesCore(config, refresh) });
+  } else if (request.method === "GET" && url.pathname === "/api/indices/intraday") {
+    sendJson(response, 200, { sparks: await loadMarketIndexIntraday(config) });
+  } else if (request.method === "GET" && url.pathname === "/api/indices/fund-flow") {
+    sendJson(response, 200, { flows: await loadMarketIndexFundFlows(config) });
   } else if (request.method === "GET" && (url.pathname === "/api/portfolio/trend" || url.pathname === "/api/indices/trend")) {
     const symbol = url.searchParams.get("symbol")?.trim() ?? "";
     const ktype = url.searchParams.get("ktype")?.trim() || "1d";
@@ -207,6 +231,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
   } else if (request.method === "GET" && url.pathname === "/api/portfolio") {
     sendJson(response, 200, { positions: database.listPositions(), atrStopMultiplier: database.getAtrStopMultiplier() });
+  } else if (request.method === "GET" && url.pathname === "/api/portfolio/bar") {
+    sendJson(response, 200, await loadPortfolioBarQuotes(database.listPositions(), { config }));
   } else if (request.method === "PUT" && url.pathname === "/api/portfolio/settings") {
     const body = await readJsonBody(request) as { atrStopMultiplier?: unknown };
     const value = body.atrStopMultiplier;
@@ -278,7 +304,10 @@ async function chat(request: IncomingMessage, response: ServerResponse): Promise
   let agent: Agent | undefined;
   try {
     agent = await sessions.acquire(sessionId);
-    if (replaceFrom !== undefined) agent.state.messages = transcriptBeforeUserTurn(agent.state.messages, replaceFrom) as Agent["state"]["messages"];
+    if (replaceFrom !== undefined) {
+      agent.state.messages = transcriptBeforeUserTurn(agent.state.messages, replaceFrom) as Agent["state"]["messages"];
+      noteChatTranscriptCut(agent);
+    }
   } catch (error) {
     if (agent) sessions.release(sessionId);
     const stored = database.getChat(sessionId);
@@ -311,8 +340,10 @@ async function chat(request: IncomingMessage, response: ServerResponse): Promise
       const observation = observeAgent(agent, telemetry, activeContext);
       const unsubscribe = agent.subscribe((event) => {
         if (event.type === "message_end" || event.type === "turn_end") database.saveChat(sessionId, agent.state.messages, "running");
-        if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-          sendSse(response, "delta", { text: event.assistantMessageEvent.delta });
+        if (event.type === "message_update") {
+          const chunk = event.assistantMessageEvent;
+          if (chunk.type === "text_delta" && chunk.delta) sendSse(response, "delta", { text: chunk.delta });
+          else if (chunk.type === "thinking_delta" && chunk.delta) sendSse(response, "thinking", { text: chunk.delta });
         } else if (event.type === "tool_execution_start") {
           sendSse(response, "tool_start", { id: event.toolCallId, name: event.toolName });
         } else if (event.type === "tool_execution_end") {
@@ -320,7 +351,7 @@ async function chat(request: IncomingMessage, response: ServerResponse): Promise
         }
       });
       try {
-        await agent.prompt(message);
+        await promptChat(agent, message);
         if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
         sendSse(response, "done", { usage: observation.usage });
       } finally {
@@ -360,7 +391,7 @@ async function capabilitySnapshot(refresh = false) {
       loading: "on-demand",
       status: "loadable",
     })),
-    mcps: database.listMcpServers().map(toPublicMcp),
+    mcps: database.listMcpServers().map((server) => toPublicMcp(server, { database, config })),
     connections: [
       {
         name: "Feishu Agent Bot",

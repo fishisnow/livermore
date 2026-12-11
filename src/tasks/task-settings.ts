@@ -26,6 +26,35 @@ export function listTaskNames(database: InvestmentDatabase): TaskName[] { return
 export function modesForTask(task: TaskName): string[] { return isBuiltinTaskName(task) ? taskModes[task] : ["research"]; }
 export function titleForTask(database: InvestmentDatabase, task: TaskName): string { return isBuiltinTaskName(task) ? taskTitles[task] : database.getCustomTask(task)?.title ?? "已删除的研究任务"; }
 
+/** 将任务 id、内置中文名或自定义研究任务标题解析成 task id。多个标题模糊匹配时返回歧义列表。 */
+export function resolveTaskQuery(
+  database: InvestmentDatabase,
+  query: string,
+): { task: TaskName } | { error: string } {
+  const value = query.trim();
+  if (!value) return { error: "请指定任务 id 或任务名称。" };
+  if (isBuiltinTaskName(value) || database.getCustomTask(value)) return { task: value as TaskName };
+  const catalog = [
+    ...taskNames.map((task) => ({ task, title: taskTitles[task] })),
+    ...database.listCustomTasks().map((item) => ({ task: item.id as TaskName, title: item.title })),
+  ];
+  const exact = catalog.filter((item) => item.title === value);
+  if (exact.length === 1) return { task: exact[0]!.task };
+  if (exact.length > 1) {
+    return { error: `任务名称重复：${exact.map((item) => `${item.title} (${item.task})`).join("；")}` };
+  }
+  const lowered = value.toLowerCase();
+  const fuzzy = catalog.filter((item) => {
+    const title = item.title.toLowerCase();
+    return title.includes(lowered) || lowered.includes(title);
+  });
+  if (fuzzy.length === 1) return { task: fuzzy[0]!.task };
+  if (fuzzy.length > 1) {
+    return { error: `任务名称有歧义，请改用精确名称或 id：${fuzzy.map((item) => `${item.title} (${item.task})`).join("；")}` };
+  }
+  return { error: `未找到研究任务：${value}。先用 list_research_tasks 查看本机已配置的定时任务。` };
+}
+
 export function defaultTaskPrompt(task: TaskName): string {
   if (!isBuiltinTaskName(task)) return `执行以下投资研究任务，使用中文 Markdown 输出报告。
 当前时间：{{localNow}}（{{timezone}}）。

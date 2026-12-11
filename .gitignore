@@ -17,4 +17,7 @@ data/phoenix/
 .venv-phoenix/
 .venv-futu/
 .python/
+__pycache__/
+*.py[cod]
+*$py.class
 .idea

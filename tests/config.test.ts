@@ -10,6 +10,7 @@ describe("loadConfig", () => {
       timezone: "Asia/Shanghai",
       tavilyMcpEnabled: true,
       tavilyMcpUrl: "https://mcp.tavily.com/mcp/",
+      tavilyApiKeys: [],
       tavilyApiKey: undefined,
       futuPythonExecutable: "/usr/bin/python3",
       futuOpenDHost: "127.0.0.1",
@@ -31,6 +32,7 @@ describe("loadConfig", () => {
       notifyOnSuccess: true,
       macosNotificationsEnabled: process.platform === "darwin",
       taskSchedulerEnabled: true,
+      watchAgentMaxTurns: 32,
     });
   });
 
@@ -42,6 +44,7 @@ describe("loadConfig", () => {
       timezone: "Asia/Shanghai",
       tavilyMcpEnabled: true,
       tavilyMcpUrl: "https://mcp.tavily.com/mcp/",
+      tavilyApiKeys: [],
       tavilyApiKey: undefined,
       futuPythonExecutable: "/usr/bin/python3",
       futuOpenDHost: "127.0.0.1",
@@ -63,6 +66,7 @@ describe("loadConfig", () => {
       notifyOnSuccess: true,
       macosNotificationsEnabled: process.platform === "darwin",
       taskSchedulerEnabled: true,
+      watchAgentMaxTurns: 32,
     });
   });
 

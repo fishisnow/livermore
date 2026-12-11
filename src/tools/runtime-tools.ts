@@ -14,8 +14,16 @@ import {
 } from "../market/futu-client.js";
 import { queryEastmoneyMainFundFlow, queryEastmoneyMainFundFlowRank } from "../market/eastmoney-fund-flow.js";
 import { isMainlandSecurity, normalizeSecurityCode } from "../market/normalized-market.js";
-import { projectRoot, projectSkillsDirectory, reportsDirectory } from "../project-paths.js";
-import type { InvestmentDatabase } from "../storage/database.js";
+import { projectRoot, projectSkillsDirectory, reportsDirectory, resourceRoot } from "../project-paths.js";
+import type { InvestmentDatabase, TaskName } from "../storage/database.js";
+import {
+  getTaskSettings,
+  isBuiltinTaskName,
+  listTaskNames,
+  resolveTaskQuery,
+  scheduleDescription,
+  titleForTask,
+} from "../tasks/task-settings.js";
 
 export interface SkillDescriptor {
   name: string;
@@ -34,12 +42,11 @@ export interface RuntimeToolHooks {
 let skillCache: { expiresAt: number; value: SkillDescriptor[] } | undefined;
 
 const listRunsParameters = Type.Object({
-  task: Type.Optional(Type.Union([
-    Type.Literal("market-briefing"),
-    Type.Literal("ai-industry-chain"),
-    Type.Literal("portfolio-risk-check"),
-    Type.String({ pattern: "^custom-[a-f0-9-]{36}$" }),
-  ])),
+  task: Type.Optional(Type.String({
+    minLength: 1,
+    maxLength: 120,
+    description: "Task id (market-briefing / ai-industry-chain / portfolio-risk-check / custom-<uuid>) or the exact title from 研究任务, e.g. A股主力流入前十.",
+  })),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
 });
 
@@ -82,13 +89,53 @@ export function createRuntimeTools(
 ): AgentTool<any>[] {
   const tools: AgentTool<any>[] = [
     {
+      name: "list_research_tasks",
+      label: "List research tasks",
+      description: "List every local scheduled research task configured in 研究任务, including built-in briefings/risk checks and user-created custom tasks. Returns task id, title, enabled schedule, modes, and the latest run summary. Use this before list_task_runs when the user names a custom task by title.",
+      parameters: Type.Object({}),
+      async execute() {
+        const tasks = listTaskNames(database).map((task) => {
+          const settings = getTaskSettings(database, task, config.timezone);
+          const latest = database.listRuns(1, task)[0];
+          return {
+            task,
+            title: titleForTask(database, task),
+            kind: isBuiltinTaskName(task) ? "builtin" : "custom",
+            enabled: settings.enabled,
+            timezone: settings.timezone,
+            weekdays: settings.weekdays,
+            times: settings.times,
+            schedule: scheduleDescription(settings),
+            latestRun: latest ? {
+              id: latest.id,
+              status: latest.status,
+              mode: latest.mode,
+              startedAt: latest.startedAt,
+              finishedAt: latest.finishedAt,
+              reportPath: latest.reportPath,
+            } : null,
+          };
+        });
+        return textResult(JSON.stringify({ tasks }, null, 2));
+      },
+    },
+    {
       name: "list_task_runs",
       label: "List task runs",
-      description: "List recent local market briefing, AI industry chain, and portfolio risk-check runs, including status, timing, item count, warnings, token usage, cost, and trace ID.",
+      description: "List recent local research-task runs, including built-in market briefing / AI industry chain / portfolio risk-check and any custom task from 研究任务. Filter with task id or the task title. Returns status, timing, item count, warnings, token usage, cost, and trace ID.",
       parameters: listRunsParameters,
       async execute(_id, rawParams) {
-        const params = rawParams as { task?: "market-briefing" | "ai-industry-chain" | "portfolio-risk-check"; limit?: number };
-        const runs = database.listRuns(params.limit ?? 10, params.task);
+        const params = rawParams as { task?: string; limit?: number };
+        let task: TaskName | undefined;
+        if (params.task) {
+          const resolved = resolveTaskQuery(database, params.task);
+          if ("error" in resolved) return textResult(resolved.error, true);
+          task = resolved.task;
+        }
+        const runs = database.listRuns(params.limit ?? 10, task).map((run) => ({
+          ...run,
+          title: titleForTask(database, run.task as TaskName),
+        }));
         return textResult(JSON.stringify(runs, null, 2));
       },
     },
@@ -104,7 +151,7 @@ export function createRuntimeTools(
     {
       name: "get_task_run",
       label: "Get task run",
-      description: "Inspect one local task run and optionally read its generated Markdown report.",
+      description: "Inspect one local research-task run (built-in or custom) and optionally read its generated Markdown report.",
       parameters: getRunParameters,
       async execute(_id, rawParams) {
         const params = rawParams as { runId: string; includeReport?: boolean };
@@ -114,7 +161,53 @@ export function createRuntimeTools(
         const run = matches[0]!;
         let report: string | undefined;
         if (params.includeReport && run.reportPath) report = await readLocalReport(run.reportPath);
-        return textResult(JSON.stringify({ ...run, ...(report ? { report } : {}) }, null, 2));
+        return textResult(JSON.stringify({
+          ...run,
+          title: titleForTask(database, run.task as TaskName),
+          ...(report ? { report } : {}),
+        }, null, 2));
+      },
+    },
+    {
+      name: "read_investment_watch",
+      label: "Read investment watch history",
+      description: "Read matching local radar observations, including their baseline, market expectations, recent Signals and latest check status. Use for follow-ups on a tracked security or thesis. Supply one security code, company name, or short topic keyword.",
+      parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 120 }) }),
+      async execute(_id, rawParams) {
+        const query = (rawParams as { query: string }).query.trim();
+        if (!query) return textResult("Specify a security code, company name, or topic keyword.", true);
+        const keyword = query.toLowerCase();
+        const symbol = normalizeSecurityCode(/^\d{1,4}$/.test(query) ? `HK.${query}` : query);
+        const watches = database.watches.listByStatus(["active", "paused", "ended"])
+          .filter((watch) => [watch.title, watch.question, ...watch.scope.focus].some((value) => value.toLowerCase().includes(keyword))
+            || watch.scope.symbols.some((value) => symbol !== undefined && normalizeSecurityCode(value) === symbol))
+          .slice(0, 3)
+          .map((watch) => {
+            const run = database.watches.latestRun(watch.id);
+            const { knownEvidence, ...state } = watch.state;
+            return {
+              id: watch.id,
+              question: watch.question,
+              rationale: watch.rationale,
+              status: watch.status,
+              lastCheckedAt: watch.lastCheckedAt,
+              state: { ...state, baselineSources: state.baselineSources.slice(0, 5) },
+              signals: database.watches.listSignals(watch.id, 5).map((signal) => ({
+                ...signal,
+                sources: signal.sources.slice(0, 3),
+              })),
+              latestRun: run ? {
+                status: run.status,
+                finishedAt: run.finishedAt,
+                summary: run.summary,
+                search: run.coverage.search,
+                judgment: run.coverage.judgment,
+                windowEnd: run.coverage.windowEnd,
+                evidence: run.coverage.evidence?.slice(0, 5),
+              } : null,
+            };
+          });
+        return textResult(JSON.stringify({ query, watches }, null, 2));
       },
     },
     {
@@ -242,6 +335,14 @@ export async function listSkillDescriptors(
       location: path.relative(projectRoot, path.dirname(file)),
     };
   }));
+  if (projectScope && !descriptors.some((skill) => skill.name === "investment-analysis")) {
+    const location = path.join("skills", "investment-analysis");
+    const bundledPath = path.join(resourceRoot, location, "SKILL.md");
+    if (existsSync(bundledPath)) {
+      const content = await readFile(bundledPath, "utf8");
+      descriptors.push({ name: "investment-analysis", description: frontmatter(content, "description"), path: bundledPath, location });
+    }
+  }
   const value = [...new Map(descriptors.map((skill) => [skill.name, skill])).values()]
     .sort((a, b) => a.name.localeCompare(b.name));
   if (projectScope) skillCache = { expiresAt: Date.now() + 5_000, value };

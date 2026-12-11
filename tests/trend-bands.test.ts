@@ -68,8 +68,39 @@ describe("trend bands", () => {
       { time: "2026-11-23 09:32:00", price: 10.2, avgPrice: 10.1, volume: 120, turnover: 1200 },
     ]);
     expect(model.intraday).toBe(true);
-    expect(model.linePrices).toEqual([10, 10.2]);
+    expect(model.dates[0]).toBe("2026-11-23 09:30:00");
+    expect(model.dates.at(-1)).toBe("2026-11-23 15:00:00");
+    expect(model.linePrices?.filter((price) => price != null)).toEqual([10, 10.2]);
+    expect(model.intradayAxisLabels?.["15:00"]).toBe("15:00");
     expect(model.direction).toBe("up");
+  });
+
+  it("does not leave an empty A-share slot at 13:00", () => {
+    const model = buildIntradayTrendChart([
+      { time: "2026-11-23 11:30:00", price: 10, avgPrice: 10, volume: 1, turnover: 1 },
+      { time: "2026-11-23 13:00:00", price: 10.1, avgPrice: 10.05, volume: 1, turnover: 1 },
+      { time: "2026-11-23 13:01:00", price: 10.2, avgPrice: 10.1, volume: 1, turnover: 1 },
+    ], "SH.600000");
+    const lunch = model.dates.indexOf("2026-11-23 11:30:00");
+    expect(model.dates[lunch + 1]).toBe("2026-11-23 13:01:00");
+    expect(model.linePrices?.[lunch]).toBe(10);
+    expect(model.linePrices?.[lunch + 1]).toBe(10.2);
+    expect(model.dates.some((date) => date.endsWith("13:00:00"))).toBe(false);
+  });
+
+  it("joins the Hong Kong lunch break at 12:00 and 13:00", () => {
+    const model = buildIntradayTrendChart([
+      { time: "2026-11-23 12:00:00", price: 20, avgPrice: 20, volume: 1, turnover: 1 },
+      { time: "2026-11-23 13:00:00", price: 20.1, avgPrice: 20.05, volume: 1, turnover: 1 },
+      { time: "2026-11-23 13:01:00", price: 20.2, avgPrice: 20.1, volume: 1, turnover: 1 },
+    ], "HK.00700");
+    const lunch = model.dates.indexOf("2026-11-23 12:00:00");
+    expect(model.dates[lunch + 1]).toBe("2026-11-23 13:01:00");
+    expect(model.linePrices?.[lunch]).toBe(20);
+    expect(model.linePrices?.[lunch + 1]).toBe(20.2);
+    expect(model.intradayAxisLabels?.["12:00"]).toBe("12:00/13:00");
+    expect(model.dates.some((date) => date.endsWith("13:00:00"))).toBe(false);
+    expect(model.dates.at(-1)).toBe("2026-11-23 16:00:00");
   });
 });
 

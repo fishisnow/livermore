@@ -130,35 +130,90 @@ export async function queryEastmoneyMainFundFlow(
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  const batch = await queryUlistBatch(secids, fetchImpl);
-  if (batch.success && batch.rows.length > 0) return { ...batch, query };
-
-  const fallbackRows: EastmoneyFundFlowRow[] = [];
+  const rowsBySymbol = new Map<string, EastmoneyFundFlowRow>();
+  const batchNotes: string[] = [];
+  /** 多 secid 批量 ulist 常被拒或漏行；小批次 + daykline 补缺。 */
+  const batchSize = 2;
+  for (let offset = 0; offset < secids.length; offset += batchSize) {
+    const chunk = secids.slice(offset, offset + batchSize);
+    const batch = await queryUlistBatch(chunk, fetchImpl);
+    if (batch.message) batchNotes.push(batch.message);
+    for (const row of batch.rows) rowsBySymbol.set(row.symbol, row);
+  }
   const errors: string[] = [];
   for (const item of secids) {
+    const existing = rowsBySymbol.get(item.symbol);
+    if (existing?.mainNetInflow != null) continue;
     const day = await queryDayKline(item.symbol, item.secid, fetchImpl);
-    if (day.row) fallbackRows.push(day.row);
+    if (day.row) rowsBySymbol.set(item.symbol, day.row);
     else if (day.message) errors.push(`${item.symbol}: ${day.message}`);
   }
-  if (fallbackRows.length > 0) {
+  const rows = secids.flatMap((item) => {
+    const row = rowsBySymbol.get(item.symbol);
+    return row ? [row] : [];
+  });
+  if (rows.length > 0) {
     return {
       source: "eastmoney",
       query,
-      endpoint: EASTMONEY_DAYKLINE_URL,
+      endpoint: rows.some((row) => row.raw.endpoint === "data.eastmoney.com/zjlx")
+        ? EASTMONEY_DAYKLINE_URL
+        : EASTMONEY_ULIST_URL,
       success: true,
-      ...(batch.message || errors.length > 0
-        ? { message: [batch.message, ...errors].filter(Boolean).join("; ") }
+      ...(batchNotes.length > 0 || errors.length > 0
+        ? { message: [...batchNotes, ...errors].filter(Boolean).join("; ") }
         : {}),
-      rows: fallbackRows,
+      rows,
     };
   }
 
   return {
     source: "eastmoney",
     query,
-    endpoint: batch.endpoint,
+    endpoint: EASTMONEY_ULIST_URL,
     success: false,
-    message: batch.message || errors.join("; ") || "East Money returned no fund-flow rows.",
+    message: [...batchNotes, ...errors].filter(Boolean).join("; ") || "East Money returned no fund-flow rows.",
+    rows: [],
+  };
+}
+
+/** 指数/板块资金流向：仅用 daykline，避免 ulist 把 000001 等误判成个股。 */
+export async function queryEastmoneyIndexFundFlow(
+  symbols: string[],
+  options: { fetchImpl?: typeof fetch } = {},
+): Promise<EastmoneyFundFlowResult> {
+  const unique = [...new Set(symbols.map((symbol) => normalizeSecurityCode(symbol) ?? symbol.trim().toUpperCase()))]
+    .filter(Boolean);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const rows: EastmoneyFundFlowRow[] = [];
+  const errors: string[] = [];
+  for (const symbol of unique) {
+    const secid = toEastmoneySecId(symbol);
+    if (!secid) {
+      errors.push(`${symbol}: unsupported exchange`);
+      continue;
+    }
+    const day = await queryDayKline(symbol, secid, fetchImpl);
+    if (day.row) rows.push(day.row);
+    else if (day.message) errors.push(`${symbol}: ${day.message}`);
+  }
+  const query = unique.join(",");
+  if (rows.length > 0) {
+    return {
+      source: "eastmoney",
+      query,
+      endpoint: EASTMONEY_DAYKLINE_URL,
+      success: true,
+      ...(errors.length > 0 ? { message: errors.join("; ") } : {}),
+      rows,
+    };
+  }
+  return {
+    source: "eastmoney",
+    query,
+    endpoint: EASTMONEY_DAYKLINE_URL,
+    success: false,
+    message: errors.join("; ") || "East Money returned no index fund-flow rows.",
     rows: [],
   };
 }
@@ -258,7 +313,7 @@ async function queryUlistBatch(
     };
   }
 
-  const rows = parseEastmoneyRows(payload.value);
+  const rows = parseEastmoneyRows(payload.value, secids);
   return {
     source: "eastmoney",
     query: secids.map((item) => item.symbol).join(","),
@@ -353,7 +408,10 @@ async function fetchJson<T>(
   return { ok: false, message: lastError };
 }
 
-function parseEastmoneyRows(payload: EastmoneyUlistResponse): EastmoneyFundFlowRow[] {
+function parseEastmoneyRows(
+  payload: EastmoneyUlistResponse,
+  requested?: Array<{ symbol: string; secid: string }>,
+): EastmoneyFundFlowRow[] {
   const diff = payload.data?.diff;
   const items = Array.isArray(diff)
     ? diff
@@ -364,7 +422,7 @@ function parseEastmoneyRows(payload: EastmoneyUlistResponse): EastmoneyFundFlowR
   for (const item of items) {
     const code = textValue(item.f12);
     if (!code) continue;
-    const symbol = normalizeSecurityCode(code);
+    const symbol = resolveEastmoneySymbol(code, requested) ?? normalizeSecurityCode(code);
     if (!symbol || !isMainlandSecurity(symbol)) continue;
     const name = textValue(item.f14);
     const mainNetInflow = numericValue(item.f62);
@@ -413,6 +471,22 @@ function parseEastmoneyRows(payload: EastmoneyUlistResponse): EastmoneyFundFlowR
     });
   }
   return rows;
+}
+
+/** ulist 只返回 f12 六位码；沪市指数如 000001 不能靠首位数字推断交易所。 */
+function resolveEastmoneySymbol(
+  code: string,
+  requested?: Array<{ symbol: string; secid: string }>,
+): string | undefined {
+  if (!requested?.length) return undefined;
+  const digits = code.padStart(6, "0");
+  for (const item of requested) {
+    const normalized = normalizeSecurityCode(item.symbol);
+    if (!normalized) continue;
+    const [itemCode] = normalized.split(".");
+    if (itemCode === digits) return normalized;
+  }
+  return undefined;
 }
 
 function parseEastmoneyRankRows(payload: EastmoneyUlistResponse): EastmoneyMainFundFlowRankRow[] {

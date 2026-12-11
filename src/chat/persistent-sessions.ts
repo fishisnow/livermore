@@ -1,5 +1,6 @@
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { InvestmentDatabase } from "../storage/database.js";
+import { restoreChatCompaction } from "./compaction.js";
 
 export class ChatSessionError extends Error { constructor(message: string, readonly statusCode: number) { super(message); } }
 interface LoadedSession { agent?: Agent; busy: boolean; lastUsedAt: number }
@@ -20,6 +21,7 @@ export class PersistentChatSessions {
         const agent = await this.createAgent();
         agent.sessionId = id;
         agent.state.messages = stored.messages as AgentMessage[];
+        restoreChatCompaction(agent, stored.compaction);
         session.agent = agent;
       }
       session.lastUsedAt = Date.now();
@@ -49,14 +51,63 @@ function chatMessageText(value: Record<string, unknown>): string {
   return value.content.filter((part) => part?.type === "text").map((part) => part.text).join("");
 }
 
+function chatMessageProcess(content: unknown): { thinking: string; tools: string[] } {
+  if (!Array.isArray(content)) return { thinking: "", tools: [] };
+  let thinking = "";
+  const tools: string[] = [];
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    const block = part as Record<string, unknown>;
+    if (block.type === "thinking" && typeof block.thinking === "string" && block.thinking) thinking += block.thinking;
+    if (block.type === "toolCall" && typeof block.name === "string" && block.name) tools.push(block.name);
+  }
+  return { thinking, tools };
+}
+
 export function visibleChatMessages(messages: readonly unknown[]) {
-  return messages.flatMap((message) => {
-    if (!message || typeof message !== "object") return [];
+  const visible: Array<{
+    role: "user" | "assistant";
+    text: string;
+    error: string | null;
+    thinking: string | null;
+    tools: string[] | null;
+  }> = [];
+  let pendingThinking = "";
+  let pendingTools: string[] = [];
+  for (const message of messages) {
+    if (!message || typeof message !== "object") continue;
     const value = message as Record<string, unknown>;
-    if (value.role !== "user" && value.role !== "assistant") return [];
+    if (value.role === "user") {
+      pendingThinking = "";
+      pendingTools = [];
+      const text = chatMessageText(value);
+      if (!text && !value.errorMessage) continue;
+      visible.push({
+        role: "user",
+        text,
+        error: typeof value.errorMessage === "string" ? value.errorMessage : null,
+        thinking: null,
+        tools: null,
+      });
+      continue;
+    }
+    if (value.role !== "assistant") continue;
     const text = chatMessageText(value);
-    return text || value.errorMessage ? [{ role: value.role, text, error: typeof value.errorMessage === "string" ? value.errorMessage : null }] : [];
-  });
+    const process = chatMessageProcess(value.content);
+    if (process.thinking) pendingThinking += process.thinking;
+    if (process.tools.length > 0) pendingTools.push(...process.tools);
+    if (!text && !value.errorMessage) continue;
+    visible.push({
+      role: "assistant",
+      text,
+      error: typeof value.errorMessage === "string" ? value.errorMessage : null,
+      thinking: pendingThinking || null,
+      tools: pendingTools.length > 0 ? pendingTools : null,
+    });
+    pendingThinking = "";
+    pendingTools = [];
+  }
+  return visible;
 }
 
 export function transcriptBeforeUserTurn(messages: readonly unknown[], userIndex: number): unknown[] {

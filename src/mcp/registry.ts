@@ -1,4 +1,14 @@
+import type { AppConfig } from "../config.js";
 import type { InvestmentDatabase, McpServerRecord } from "../storage/database.js";
+import {
+  dedupeKeys,
+  parseStoredTavilyApiKeys,
+  parseTavilyKeyList,
+  parseTavilyKeyPoolInput,
+  tavilyKeyFingerprint,
+  validateTavilyKeyList,
+} from "../tavily/keys.js";
+import { listConfiguredTavilyKeys, listTavilyKeyPublicEntries, type TavilyKeyPublicEntry } from "../tavily/pool.js";
 
 export class McpConfigError extends Error {
   constructor(message: string, readonly statusCode = 400) { super(message); }
@@ -31,15 +41,17 @@ export interface PublicMcpServer {
   toolCount: number;
   tools: Array<{ name: string; description: string }>;
   config: McpEditableConfig;
+  tavilyKeys?: TavilyKeyPublicEntry[];
 }
 
 export type BriefingMcpResolution =
-  | { state: "ready"; endpoint: string; apiKey: string }
+  | { state: "ready"; endpoint: string; server: McpServerRecord }
   | { state: "disabled"; name: string }
   | { state: "missing-key"; name: string }
   | { state: "absent" };
 
 const NAME_LIMIT = 80;
+const API_KEYS_LIMIT = 5_000;
 const DESCRIPTION_LIMIT = 300;
 const ENDPOINT_LIMIT = 500;
 const KEY_LIMIT = 500;
@@ -48,7 +60,10 @@ export function isSystemMcp(id: string): boolean {
   return id === SYSTEM_TAVILY_ID;
 }
 
-export function toPublicMcp(server: McpServerRecord): PublicMcpServer {
+export function toPublicMcp(
+  server: McpServerRecord,
+  context?: { database: InvestmentDatabase; config: AppConfig },
+): PublicMcpServer {
   return {
     id: server.id,
     name: server.name,
@@ -59,13 +74,16 @@ export function toPublicMcp(server: McpServerRecord): PublicMcpServer {
     system: isSystemMcp(server.id),
     briefingSearch: server.briefingSearch,
     authQueryParam: server.authQueryParam,
-    hasApiKey: Boolean(server.apiKey),
+    hasApiKey: serverHasStoredKey(server),
     status: mcpStatus(server),
     lastError: server.lastError,
     transport: "HTTP MCP",
     toolCount: server.tools.length,
     tools: server.tools.map(({ name, description }) => ({ name, description })),
     config: editableConfig(server),
+    ...(server.id === SYSTEM_TAVILY_ID && context
+      ? { tavilyKeys: listTavilyKeyPublicEntries(context.database, context.config) }
+      : {}),
   };
 }
 
@@ -79,25 +97,35 @@ export function editableConfig(server: McpServerRecord): McpEditableConfig {
   };
 }
 
-export function mcpStatus(server: Pick<McpServerRecord, "enabled" | "briefingSearch" | "apiKey">): PublicMcpServer["status"] {
+export function mcpStatus(server: Pick<McpServerRecord, "enabled" | "briefingSearch" | "apiKey" | "apiKeysJson" | "id">): PublicMcpServer["status"] {
   if (!server.enabled) return "disabled";
-  if (server.briefingSearch && !server.apiKey) return "needs-configuration";
+  if (server.briefingSearch && !serverHasStoredKey(server)) return "needs-configuration";
   return "configured";
 }
 
-export function resolveBriefingMcp(servers: readonly McpServerRecord[]): BriefingMcpResolution {
+export function resolveBriefingMcp(servers: readonly McpServerRecord[], config?: AppConfig, database?: InvestmentDatabase): BriefingMcpResolution {
   const selected = servers.find((server) => server.id === SYSTEM_TAVILY_ID) ?? servers.find((server) => server.briefingSearch);
   if (!selected) return { state: "absent" };
   if (!selected.enabled) return { state: "disabled", name: selected.name };
+  if (selected.id === SYSTEM_TAVILY_ID && config && database) {
+    if (!listConfiguredTavilyKeys(database, config).length) return { state: "missing-key", name: selected.name };
+    return { state: "ready", endpoint: selected.endpoint, server: selected };
+  }
   if (!selected.apiKey) return { state: "missing-key", name: selected.name };
-  return { state: "ready", endpoint: selected.endpoint, apiKey: selected.apiKey };
+  return { state: "ready", endpoint: selected.endpoint, server: selected };
+}
+
+export function mcpEndpointBase(server: Pick<McpServerRecord, "endpoint">): URL {
+  return new URL(server.endpoint);
+}
+
+export function setMcpAuthKey(endpoint: URL, authQueryParam: string | null, apiKey: string): void {
+  if (authQueryParam) endpoint.searchParams.set(authQueryParam, apiKey);
 }
 
 export function mcpEndpoint(server: Pick<McpServerRecord, "endpoint" | "apiKey" | "authQueryParam">): URL {
-  const endpoint = new URL(server.endpoint);
-  if (server.apiKey && server.authQueryParam && !endpoint.searchParams.has(server.authQueryParam)) {
-    endpoint.searchParams.set(server.authQueryParam, server.apiKey);
-  }
+  const endpoint = mcpEndpointBase(server);
+  if (server.apiKey && server.authQueryParam) setMcpAuthKey(endpoint, server.authQueryParam, server.apiKey);
   return endpoint;
 }
 
@@ -121,9 +149,32 @@ export function updateMcpServer(database: InvestmentDatabase, id: string, input:
   const body = input as Record<string, unknown>;
 
   if (isSystemMcp(id)) {
-    const patch: { enabled?: boolean; apiKey?: string | null } = {};
+    const patch: { enabled?: boolean; apiKey?: string | null; apiKeysJson?: string | null } = {};
     if ("enabled" in body) patch.enabled = requiredBoolean(body.enabled, "enabled");
-    if ("apiKey" in body) patch.apiKey = optionalSecret(body.apiKey);
+    if ("tavilyKeyPatch" in body) {
+      const merged = applyTavilyKeyPatch(current, parseTavilyKeyPatch(body.tavilyKeyPatch));
+      if (!merged.length) throw new McpConfigError("至少保留一个 Tavily API Key。");
+      patch.apiKeysJson = serializeApiKeys(merged);
+      patch.apiKey = merged[0] ?? null;
+    } else if ("apiKeys" in body) {
+      const keys = parseApiKeysField(body.apiKeys);
+      if (!keys.length) throw new McpConfigError("至少提供一个 Tavily API Key。");
+      patch.apiKeysJson = serializeApiKeys(keys);
+      patch.apiKey = keys[0] ?? null;
+    } else if ("apiKey" in body) {
+      try {
+        const keys = parseTavilyKeyPoolInput(body.apiKey);
+        if (keys === null) {
+          patch.apiKeysJson = null;
+          patch.apiKey = null;
+        } else {
+          patch.apiKeysJson = serializeApiKeys(keys);
+          patch.apiKey = keys[0] ?? null;
+        }
+      } catch (error) {
+        throw new McpConfigError(error instanceof Error ? error.message : String(error));
+      }
+    }
     if (Object.keys(patch).length === 0) throw new McpConfigError("Tavily Search 只需设置 API Key 或开关。");
     const updated = database.updateMcpServer(id, patch);
     if (!updated) throw new McpConfigError("MCP 不存在。", 404);
@@ -239,4 +290,81 @@ function optionalQueryParam(value: unknown): string | null {
 function requiredBoolean(value: unknown, label: string): boolean {
   if (typeof value !== "boolean") throw new McpConfigError(`${label} 必须是布尔值。`);
   return value;
+}
+
+function serverHasStoredKey(server: Pick<McpServerRecord, "apiKey" | "apiKeysJson" | "briefingSearch">): boolean {
+  if (parseStoredTavilyApiKeys(server.apiKeysJson).length > 0) return true;
+  return Boolean(server.apiKey);
+}
+
+function serializeApiKeys(keys: string[]): string {
+  return JSON.stringify(keys);
+}
+
+function parseTavilyKeyPatch(value: unknown): { add?: string[]; removeFingerprints?: string[] } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new McpConfigError("tavilyKeyPatch 必须是对象。");
+  }
+  const body = value as Record<string, unknown>;
+  const patch: { add?: string[]; removeFingerprints?: string[] } = {};
+  if ("add" in body) {
+    if (!Array.isArray(body.add)) throw new McpConfigError("tavilyKeyPatch.add 必须是字符串数组。");
+    const add = body.add.map((item, index) => {
+      if (typeof item !== "string") throw new McpConfigError(`tavilyKeyPatch.add[${index}] 必须是文本。`);
+      const text = item.trim();
+      if (!text) throw new McpConfigError(`tavilyKeyPatch.add[${index}] 无效。`);
+      return text;
+    });
+    if (add.length) patch.add = add;
+  }
+  if ("removeFingerprints" in body) {
+    if (!Array.isArray(body.removeFingerprints)) {
+      throw new McpConfigError("tavilyKeyPatch.removeFingerprints 必须是字符串数组。");
+    }
+    const removeFingerprints = body.removeFingerprints.map((item, index) => {
+      if (typeof item !== "string") throw new McpConfigError(`removeFingerprints[${index}] 必须是文本。`);
+      const text = item.trim();
+      if (!/^[a-f0-9]{24}$/.test(text)) throw new McpConfigError(`removeFingerprints[${index}] 无效。`);
+      return text;
+    });
+    if (removeFingerprints.length) patch.removeFingerprints = removeFingerprints;
+  }
+  if (!patch.add?.length && !patch.removeFingerprints?.length) {
+    throw new McpConfigError("tavilyKeyPatch 需要 add 或 removeFingerprints。");
+  }
+  return patch;
+}
+
+function applyTavilyKeyPatch(
+  server: McpServerRecord,
+  patch: { add?: string[]; removeFingerprints?: string[] },
+): string[] {
+  const stored = listTavilyKeysFromRecord(server);
+  const remove = new Set(patch.removeFingerprints ?? []);
+  let keys = stored.filter((key) => !remove.has(tavilyKeyFingerprint(key)));
+  if (patch.add?.length) keys = dedupeKeys([...keys, ...patch.add]);
+  validateTavilyKeyList(keys);
+  return keys;
+}
+
+function listTavilyKeysFromRecord(server: Pick<McpServerRecord, "apiKey" | "apiKeysJson">): string[] {
+  const fromJson = parseStoredTavilyApiKeys(server.apiKeysJson);
+  if (fromJson.length) return fromJson;
+  return server.apiKey ? [server.apiKey] : [];
+}
+
+function parseApiKeysField(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new McpConfigError("apiKeys 必须是字符串数组。");
+  const keys = value.map((item, index) => {
+    if (typeof item !== "string") throw new McpConfigError(`apiKeys[${index}] 必须是文本。`);
+    const text = item.trim();
+    if (!text) throw new McpConfigError(`apiKeys[${index}] 无效。`);
+    return text;
+  });
+  try {
+    validateTavilyKeyList(keys);
+  } catch (error) {
+    throw new McpConfigError(error instanceof Error ? error.message : String(error));
+  }
+  return keys;
 }

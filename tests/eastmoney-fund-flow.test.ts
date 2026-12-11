@@ -15,6 +15,48 @@ describe("East Money fund-flow client", () => {
     expect(toEastmoneySecId("00700.HK")).toBeUndefined();
   });
 
+  it("loads index fund flow via daykline with explicit symbols", async () => {
+    const { queryEastmoneyIndexFundFlow } = await import("../src/market/eastmoney-fund-flow.js");
+    const result = await queryEastmoneyIndexFundFlow(["000001.SH", "399006.SZ"], {
+      fetchImpl: async (input) => {
+        const url = String(input);
+        expect(url).toContain("fflow/daykline");
+        const secid = new URL(url).searchParams.get("secid");
+        return new Response(JSON.stringify({
+          data: {
+            code: secid?.split(".")[1],
+            name: secid === "1.000001" ? "上证指数" : "创业板指",
+            klines: ["2026-11-24,1000,0,0,0,0,0.1"],
+          },
+        }), { status: 200 });
+      },
+    });
+    expect(result.success).toBe(true);
+    expect(result.rows.map((row) => row.symbol)).toEqual(["000001.SH", "399006.SZ"]);
+    expect(result.rows[0]).toMatchObject({ mainNetInflow: 1000, name: "上证指数" });
+  });
+
+  it("binds ulist rows to requested symbols for Shanghai index codes", async () => {
+    const result = await queryEastmoneyMainFundFlow(["000001.SH", "000300.SH", "399006.SZ"], {
+      fetchImpl: async (url) => {
+        const href = String(url);
+        if (!href.includes("ulist.np")) throw new Error(`unexpected ${href}`);
+        return new Response(JSON.stringify({
+          data: {
+            diff: [
+              { f12: "000001", f14: "上证指数", f62: 1_000, f184: 0.1 },
+              { f12: "000300", f14: "沪深300", f62: 2_000, f184: 0.2 },
+              { f12: "399006", f14: "创业板指", f62: 3_000, f184: 0.3 },
+            ],
+          },
+        }), { status: 200 });
+      },
+    });
+    expect(result.success).toBe(true);
+    expect(result.rows.map((row) => row.symbol)).toEqual(["000001.SH", "000300.SH", "399006.SZ"]);
+    expect(result.rows[0]).toMatchObject({ name: "上证指数", mainNetInflow: 1_000 });
+  });
+
   it("parses batch fund-flow rows from the public ulist endpoint", async () => {
     const result = await queryEastmoneyMainFundFlow(["000001.SZ", "600519.SH"], {
       fetchImpl: async () => new Response(JSON.stringify({

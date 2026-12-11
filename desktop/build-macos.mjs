@@ -60,6 +60,7 @@ const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <key>CFBundleIconFile</key><string>Livermore.icns</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSStatusItemForceNeverClip</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSHumanReadableCopyright</key><string>Livermore · 本地投资研究 Agent</string>
@@ -69,7 +70,7 @@ const moduleCache = path.join(stagingRoot, 'swift-module-cache');
 console.log('正在编译原生 macOS 窗口…');
 run('/usr/bin/xcrun', ['swiftc', '-parse-as-library', '-O', '-swift-version', '5', '-module-cache-path', moduleCache,
   '-target', `${arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macosx14.0`,
-  path.join(root, 'desktop', 'Livermore.swift'), path.join(root, 'desktop', 'Notifications.swift'), '-o', path.join(contents, 'MacOS', 'Livermore')]);
+  path.join(root, 'desktop', 'Livermore.swift'), path.join(root, 'desktop', 'Notifications.swift'), path.join(root, 'desktop', 'PortfolioBar.swift'), '-o', path.join(contents, 'MacOS', 'Livermore')]);
 const iconset = path.join(staging, 'Livermore.iconset');
 await mkdir(iconset);
 run('/usr/bin/xcrun', ['swift', '-module-cache-path', moduleCache, path.join(root, 'desktop', 'make-icon.swift'), iconset]);

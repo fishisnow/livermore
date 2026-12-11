@@ -1,5 +1,6 @@
 import * as Lark from "@larksuiteoapi/node-sdk";
 import type { Agent } from "@earendil-works/pi-agent-core";
+import { promptChat } from "../chat/compaction.js";
 import { createLivermoreChatAgent, finalAssistantText } from "../chat/livermore-chat-agent.js";
 import type { AppConfig } from "../config.js";
 import { observeAgent, type Telemetry } from "../observability/telemetry.js";
@@ -148,7 +149,7 @@ async function handleMessage(
     }, async (_span, activeContext) => {
       const observation = observeAgent(session!.agent, telemetry, activeContext);
       try {
-        await session!.agent.prompt(content);
+        await promptChat(session!.agent, content);
         if (session!.agent.state.errorMessage) throw new Error(session!.agent.state.errorMessage);
         const answer = finalAssistantText(session!.agent.state.messages);
         if (!answer) throw new Error("Livermore Agent returned an empty response.");

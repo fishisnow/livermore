@@ -1,5 +1,6 @@
 import { loadEnvFile } from "node:process";
 import { projectEnvPath } from "./project-paths.js";
+import { parseTavilyKeysFromEnv } from "./tavily/keys.js";
 
 export interface AppConfig {
   provider: string;
@@ -9,6 +10,9 @@ export interface AppConfig {
   timezone: string;
   tavilyMcpEnabled: boolean;
   tavilyMcpUrl: string;
+  /** 环境变量中的 Tavily Key 池（与库内配置合并，运行时轮询）。 */
+  tavilyApiKeys: string[];
+  /** 兼容：取 Key 池第一个，供旧逻辑读取。 */
   tavilyApiKey: string | undefined;
   futuPythonExecutable: string;
   futuOpenDHost: string;
@@ -65,6 +69,7 @@ export function loadConfig(env?: NodeJS.ProcessEnv): AppConfig {
   if (!Number.isInteger(futuOpenDPort) || futuOpenDPort < 1 || futuOpenDPort > 65535) {
     throw new Error("FUTU_OPEND_PORT must be an integer between 1 and 65535.");
   }
+  const tavilyApiKeys = parseTavilyKeysFromEnv(source);
   const watchAgentMaxTurns = Number.parseInt(source.WATCH_AGENT_MAX_TURNS?.trim() || "32", 10);
   if (!Number.isInteger(watchAgentMaxTurns) || watchAgentMaxTurns < 1 || watchAgentMaxTurns > 128) {
     throw new Error("WATCH_AGENT_MAX_TURNS must be an integer between 1 and 128.");
@@ -82,7 +87,8 @@ export function loadConfig(env?: NodeJS.ProcessEnv): AppConfig {
     timezone: source.APP_TIMEZONE?.trim() || "Asia/Shanghai",
     tavilyMcpEnabled,
     tavilyMcpUrl: source.TAVILY_MCP_URL?.trim() || "https://mcp.tavily.com/mcp/",
-    tavilyApiKey: optional(source.TAVILY_API_KEY),
+    tavilyApiKeys,
+    tavilyApiKey: tavilyApiKeys[0],
     futuPythonExecutable: source.FUTU_PYTHON?.trim() || "/usr/bin/python3",
     futuOpenDHost: source.FUTU_OPEND_HOST?.trim() || "127.0.0.1",
     futuOpenDPort,

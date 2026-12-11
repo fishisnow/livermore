@@ -1,11 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 import { InvestmentDatabase } from "../src/storage/database.js";
-import { defaultTaskSettings, getTaskSettings, renderBriefingPrompt, saveTaskSettings, validateTaskSettings } from "../src/tasks/task-settings.js";
+import { defaultTaskSettings, getTaskSettings, renderBriefingPrompt, resolveTaskQuery, saveTaskSettings, validateTaskSettings } from "../src/tasks/task-settings.js";
 import { taskDefinitions } from "../src/briefings/task-definitions.js";
 import { dispatchDueTasks, nextSchedulerTick } from "../src/tasks/scheduler.js";
 import { createCustomResearchTask, listTaskNames } from "../src/tasks/task-settings.js";
 
 describe("configurable research tasks", () => {
+  it("resolves built-in and custom research tasks by id or title", () => {
+    const db = new InvestmentDatabase(":memory:");
+    const created = createCustomResearchTask(db, { ...defaultTaskSettings("custom-draft"), title: "A股主力流入前十" });
+    expect(resolveTaskQuery(db, "market-briefing")).toEqual({ task: "market-briefing" });
+    expect(resolveTaskQuery(db, "每日市场简报")).toEqual({ task: "market-briefing" });
+    expect(resolveTaskQuery(db, created.task)).toEqual({ task: created.task });
+    expect(resolveTaskQuery(db, "A股主力流入前十")).toEqual({ task: created.task });
+    expect(resolveTaskQuery(db, "主力流入")).toEqual({ task: created.task });
+    expect(resolveTaskQuery(db, "不存在")).toMatchObject({ error: expect.stringContaining("list_research_tasks") });
+    db.close();
+  });
+
   it("creates, edits and schedules custom tasks; deletion retains run history", async () => {
     const db = new InvestmentDatabase(":memory:");
     const created = createCustomResearchTask(db, { ...defaultTaskSettings("custom-draft"), title: "半导体研究" });

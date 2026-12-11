@@ -137,18 +137,20 @@ def main():
                     if code not in want and now - subscribed_at >= 60
                 )
                 if to_add:
-                    ret, message = ctx.subscribe(to_add, [SubType.QUOTE], subscribe_push=True)
-                    if ret != RET_OK:
-                        emit({"type": "error", "message": f"订阅失败：{message}"})
-                        stop.wait(15)
-                        continue
+                    added = []
                     for code in to_add:
+                        ret, message = ctx.subscribe([code], [SubType.QUOTE], subscribe_push=True)
+                        if ret != RET_OK:
+                            emit({"type": "error", "message": f"订阅失败 {code}：{message}"})
+                            continue
                         subscribed[code] = now
-                    ret, data = ctx.get_stock_quote(to_add)
-                    if ret == RET_OK:
-                        emit_quotes(data)
-                    else:
-                        emit({"type": "error", "message": f"读取已订阅报价失败：{data}"})
+                        added.append(code)
+                    if added:
+                        ret, data = ctx.get_stock_quote(added)
+                        if ret == RET_OK:
+                            emit_quotes(data)
+                        else:
+                            emit({"type": "error", "message": f"读取已订阅报价失败：{data}"})
                 if to_drop:
                     ret, message = ctx.unsubscribe(to_drop, [SubType.QUOTE])
                     if ret == RET_OK:

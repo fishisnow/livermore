@@ -22,7 +22,26 @@ describe("durable chat history", () => {
       const restored = await manager.acquire(chat.id);
       expect(restored.state.messages).toEqual(transcript);
       expect(restored.sessionId).toBe(chat.id);
-      expect(visibleChatMessages(transcript)).toEqual([{ role: "user", text: "记住：测试代号 alpha", error: null }, { role: "assistant", text: "已记住", error: null }]);
+      expect(visibleChatMessages(transcript)).toEqual([
+        { role: "user", text: "记住：测试代号 alpha", error: null, thinking: null, tools: null },
+        { role: "assistant", text: "已记住", error: null, thinking: null, tools: ["read"] },
+      ]);
+      const withProcess = [
+        { role: "user", content: "查一下任务", timestamp: 1 },
+        { role: "assistant", content: [{ type: "thinking", thinking: "先列研究任务。" }, { type: "toolCall", id: "1", name: "list_research_tasks", arguments: {} }], timestamp: 2 },
+        { role: "toolResult", toolCallId: "1", toolName: "list_research_tasks", content: [{ type: "text", text: "[]" }] },
+        { role: "assistant", content: [{ type: "thinking", thinking: "再读运行记录。" }, { type: "text", text: "最近没有运行。" }], timestamp: 3 },
+      ];
+      expect(visibleChatMessages(withProcess)).toEqual([
+        { role: "user", text: "查一下任务", error: null, thinking: null, tools: null },
+        {
+          role: "assistant",
+          text: "最近没有运行。",
+          error: null,
+          thinking: "先列研究任务。再读运行记录。",
+          tools: ["list_research_tasks"],
+        },
+      ]);
       expect(() => manager.delete(chat.id)).toThrow("等待");
       manager.release(chat.id); expect(manager.delete(chat.id)).toBe(true);
       expect(db.getChat(chat.id)).toBeUndefined(); expect(db.getChat(next.id)).toBeDefined();

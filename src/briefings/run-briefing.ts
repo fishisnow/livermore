@@ -13,6 +13,7 @@ import { collectDirectSources } from "./direct-source-provider.js";
 import { evaluateBriefing, type EvaluationResult } from "./evaluation.js";
 import { collectLiveSources, loadReplaySources } from "./source-provider.js";
 import { resolveBriefingMcp } from "../mcp/registry.js";
+import { getTavilyKeyPool } from "../tavily/pool.js";
 import { taskDefinitions } from "./task-definitions.js";
 import type { BriefingMode, BriefingTask, SourceItem } from "./types.js";
 import { getTaskSettings, renderBriefingPrompt } from "../tasks/task-settings.js";
@@ -224,15 +225,15 @@ async function collectLive(
 ) {
   const warnings: string[] = [];
   let mcpSources: SourceItem[] = [];
-  const briefingMcp = resolveBriefingMcp(database.listMcpServers());
+  const briefingMcp = resolveBriefingMcp(database.listMcpServers(), options.config, database);
   if (briefingMcp.state === "ready") {
     try {
       mcpSources = await telemetry.withSpan("tavily.mcp.search", {
         "openinference.span.kind": "TOOL",
       }, async () => collectLiveSources(
         definition,
-        briefingMcp.endpoint,
-        briefingMcp.apiKey,
+        briefingMcp.server,
+        getTavilyKeyPool(database, options.config),
         options.config.searchMaxResults,
         now,
       ));

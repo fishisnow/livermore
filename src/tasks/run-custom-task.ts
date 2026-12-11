@@ -13,6 +13,10 @@ import { createRuntimeTools } from "../tools/runtime-tools.js";
 import { createMcpAgentTools } from "../mcp/agent-tools.js";
 import { getTaskSettings } from "./task-settings.js";
 
+/** 自定义研究任务最长运行时间；锁 TTL 略长，避免超时前被其他调度抢走。 */
+const CUSTOM_TASK_TIMEOUT_MS = 30 * 60_000;
+const CUSTOM_TASK_LOCK_MS = 35 * 60_000;
+
 export async function runCustomTask(options: { task: CustomTaskName; config: AppConfig; scheduledSlot?: string; force?: boolean; database?: InvestmentDatabase; reportDirectory?: string; createAgent?: () => Promise<Agent> }) {
   const db = options.database ?? new InvestmentDatabase(databasePath);
   const telemetry = Telemetry.create(options.config);
@@ -27,16 +31,16 @@ export async function runCustomTask(options: { task: CustomTaskName; config: App
     const settings = getTaskSettings(db, task.id, options.config.timezone);
     const now = new Date();
     runId = db.startRun({ task: task.id, mode: "research", scheduledAt: now.toISOString(), idempotencyKey: options.scheduledSlot ?? `${task.id}:${now.toISOString()}`, ...(options.force === undefined ? {} : { force: options.force }) });
-    locked = db.acquireTaskLock(task.id, runId, 12 * 60_000);
+    locked = db.acquireTaskLock(task.id, runId, CUSTOM_TASK_LOCK_MS);
     if (!locked) throw new Error("该研究任务已在运行中。");
     return await telemetry.withSpan("research.custom_task", { "openinference.span.kind": "AGENT", "livermore.run.id": runId, "livermore.task": task.id, "livermore.task.config_revision": settings.revision }, async (span, context) => {
       const traceId = telemetry.enabled ? span.spanContext().traceId : undefined;
       if (traceId) db.setTraceId(runId!, traceId);
       agent = options.createAgent ? await options.createAgent() : await createInvestmentAgent(options.config, {
-        tools: [...createRuntimeTools(options.config, db), ...createMcpAgentTools(db.listMcpServers())], includeReportTool: false,
+        tools: [...createRuntimeTools(options.config, db), ...createMcpAgentTools(db.listMcpServers(), { database: db, config: options.config })], includeReportTool: false,
         systemPromptAppend: "你正在执行用户配置的独立研究任务。按任务目标使用实际注册的只读工具，实时资料必须有来源与时间。只输出最终中文 Markdown 报告；不要执行交易或自行发送消息。",
       });
-      timer = setTimeout(() => agent?.abort(), 10 * 60_000);
+      timer = setTimeout(() => agent?.abort(), CUSTOM_TASK_TIMEOUT_MS);
       const variables: Record<string, string> = { localNow: new Intl.DateTimeFormat("zh-CN", { timeZone: settings.timezone, dateStyle: "full", timeStyle: "short" }).format(now), nowIso: now.toISOString(), timezone: settings.timezone, mode: "research" };
       const prompt = settings.prompt.replace(/\{\{(localNow|nowIso|timezone|mode)\}\}/g, (_match, key: string) => variables[key]!);
       const observation = observeAgent(agent, telemetry, context);

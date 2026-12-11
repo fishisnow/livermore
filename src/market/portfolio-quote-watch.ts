@@ -8,7 +8,7 @@ import { evaluateAtrStopAlert } from "../portfolio/atr-stop-alert.js";
 import { resourceRoot } from "../project-paths.js";
 import type { InvestmentDatabase } from "../storage/database.js";
 import type { MessageInput } from "../notifications/message-center.js";
-import { toFutuSecurityCode } from "./normalized-market.js";
+import { portfolioQuoteCode } from "./normalized-market.js";
 
 const SCRIPT = path.join(resourceRoot, "skills", "futuapi", "scripts", "subscribe", "watch_quotes.py");
 const LOCK_PATH = path.join(homedir(), "Library", "Application Support", "Livermore", "data", "runtime", "quote-watch.json");
@@ -121,7 +121,7 @@ export class PortfolioQuoteWatch {
   private reload(): void {
     const next = new Map<string, WatchedPosition[]>();
     for (const position of this.database.listPositions()) {
-      const code = toFutuSecurityCode(position.symbol);
+      const code = portfolioQuoteCode(position.symbol);
       if (!code) continue;
       const watched = next.get(code) ?? [];
       watched.push({

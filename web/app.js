@@ -1,5 +1,5 @@
 import { disposeTrendChart, renderTrendChart, resizeTrendChart, trendActivity } from "./trend-chart.js";
-import { renderIntradaySpark } from "./intraday-spark.js";
+import { bindIntradaySparkHover, renderIntradaySpark } from "./intraday-spark.js";
 import { bindRadar, openRadar, prefetchRadar, setRadarPhoenixUrl } from "./radar.js";
 
 bindRadar((message) => showToast(message));
@@ -16,6 +16,7 @@ const state = {
   trendName: "",
   trendModel: null,
   trendOptions: { showMA: true, showBands: true, showVolume: true },
+  indexFundFlows: loadIndexFundFlowCache(),
   view: "chat",
   taskConfig: null,
   taskConfigDirty: false,
@@ -83,6 +84,8 @@ function setMoyu(enabled) {
   localStorage.setItem("livermore.moyu", enabled ? "on" : "off");
   const button = document.querySelector("#moyu-mode");
   button.setAttribute("aria-pressed", String(enabled));
+  if (state.view === "charts" && chartState.industryPanorama?.success) renderIndustryPanoramaPanel();
+  if (state.trendModel) paintTrendChart();
 }
 document.querySelector("#moyu-mode").addEventListener("click", () => setMoyu(document.documentElement.dataset.moyu !== "on"));
 setMoyu(localStorage.getItem("livermore.moyu") === "on");
@@ -120,12 +123,32 @@ const views = {
   portfolio: ["我的持仓", "持仓维护 · 风险监测 · 操作建议"],
   indices: ["指数大盘", ""],
   tasks: ["定时任务", "选择任务后，只显示该任务的运行记录"],
-  charts: ["", ""],
+  charts: ["图表", "行情宽度与情绪指标"],
   capabilities: ["研究能力", "已安装的 Skills、MCP 与数据连接"],
   radar: ["雷达", "确认后才跟踪。没有变化就不打扰。"],
 };
-const chartState = { fearGreed: null, fearGreedRange: 366, equityBond: null, equityIndex: "881001.WI", equityPe: "fed", equityRange: 366 * 5, nationalTeam: null, nationalRange: 21, riseFall: null, expandedChart: null };
-const EQUITY_BOND_CHOICES = [["881001.WI", "万得全A"], ["000300.SH", "沪深300"], ["000905.SH", "中证500"], ["000016.SH", "上证50"]];
+const chartState = { fearGreed: null, fearGreedRange: 366, equityBond: null, equityIndex: "881001.WI", equityPe: "fed", equityRange: 366 * 5, nationalTeam: null, nationalRange: 21, riseFall: null, industryPanorama: null, expandedChart: null };
+const INDUSTRY_PANORAMA_GROUPS = [
+  { sector: "科技", industries: ["半导体", "消费电子", "光学光电子", "通信设备", "IT服务", "软件开发", "计算机设备", "自动化设备", "其他电子", "元件", "文化传媒", "影视院线", "游戏", "通信服务", "通用设备", "专用设备", "电机", "工程机械", "轨交设备"] },
+  { sector: "医药", industries: ["化学制药", "生物制品", "中药", "医疗器械", "医疗服务", "医药商业"] },
+  { sector: "消费", industries: ["白酒", "饮料制造", "食品加工制造", "白色家电", "黑色家电", "小家电", "厨卫电器", "服装家纺", "纺织制造", "家居用品", "包装印刷", "造纸", "种植业与林业", "农产品加工", "养殖业", "旅游及酒店", "零售", "互联网电商", "贸易", "教育", "美容护理", "其他社会服务", "综合"] },
+  { sector: "汽车", industries: ["汽车整车", "汽车零部件", "汽车服务及其他"] },
+  { sector: "新能源", industries: ["电池", "风电设备", "光伏设备", "其他电源设备"] },
+  { sector: "军工", industries: ["军工电子", "军工装备"] },
+  { sector: "原材料", industries: ["化学原料", "化学制品", "化学纤维", "农化制品", "塑料制品", "橡胶制品", "石油加工贸易", "油气开采及服务", "工业金属", "小金属", "贵金属", "能源金属", "非金属材料", "建筑材料", "钢铁", "煤炭开采加工", "金属新材料", "电子化学品"] },
+  { sector: "公用事业和基建", industries: ["电力", "燃气", "环保设备", "环境治理", "建筑装饰", "房地产", "电网设备"] },
+  { sector: "金融", industries: ["银行", "证券", "保险", "多元金融"] },
+  { sector: "交运物流", industries: ["港口航运", "公路铁路运输", "机场航运", "物流"] },
+];
+const INDUSTRY_PANORAMA_EXTERNAL = "https://8.138.161.7/zh/market/industry";
+const EQUITY_BOND_CHOICES = [
+  ["881001.WI", "万得全A"],
+  ["000906.SH", "中证800"],
+  ["000300.SH", "沪深300"],
+  ["000905.SH", "中证500"],
+  ["000852.SH", "中证1000"],
+  ["000016.SH", "上证50"],
+];
 const EQUITY_BOND_METHODS = [["fed", "FED"], ["gxl", "股息率"]];
 // Reuse the existing functional panels without modal nesting or duplicate controls.
 const workspacePanels = {
@@ -210,7 +233,105 @@ document.querySelector("#chart-grid").addEventListener("click", (event) => {
     loadEquityBondChart();
   }
 });
+function chartGridScroller() {
+  return document.querySelector(".charts-page");
+}
+
+const CHART_DRAG_THRESHOLD = 6;
+
+function startChartDrag(event) {
+  if (chartDrag || chartResize || event.button !== 0) return;
+  const panel = event.target.closest(".chart-panel");
+  if (!panel || panel.classList.contains("expanded")) return;
+  const onHandle = event.target.closest("[data-chart-drag]");
+  const onHead = event.target.closest(".chart-panel-head");
+  if (!onHandle && !onHead) return;
+  if (event.target.closest("[data-chart-resize],[data-chart-expand]")) return;
+  if (!onHandle && event.target.closest("button,a,input,select,textarea,.chart-ranges,[data-equity-index],[data-equity-pe],[data-fear-range],[data-flow-range],[data-equity-range]")) return;
+  const grid = document.querySelector("#chart-grid");
+  const gridRect = grid.getBoundingClientRect();
+  const scroller = chartGridScroller();
+  const scrollLeft = scroller?.scrollLeft ?? 0;
+  const scrollTop = scroller?.scrollTop ?? 0;
+  const left = Number.parseInt(panel.style.left, 10) || 0;
+  const top = Number.parseInt(panel.style.top, 10) || 0;
+  chartDrag = {
+    panel,
+    pointerId: event.pointerId,
+    originX: event.clientX,
+    originY: event.clientY,
+    offsetX: event.clientX - gridRect.left + scrollLeft - left,
+    offsetY: event.clientY - gridRect.top + scrollTop - top,
+    moved: false,
+  };
+  panel.setPointerCapture?.(event.pointerId);
+  document.addEventListener("pointermove", moveChartDrag);
+  document.addEventListener("pointerup", endChartDrag);
+  document.addEventListener("pointercancel", endChartDrag);
+}
+
+function moveChartDrag(event) {
+  if (!chartDrag || (event.pointerId != null && chartDrag.pointerId !== event.pointerId)) return;
+  if (!chartDrag.moved) {
+    const dx = event.clientX - chartDrag.originX;
+    const dy = event.clientY - chartDrag.originY;
+    if (dx * dx + dy * dy < CHART_DRAG_THRESHOLD * CHART_DRAG_THRESHOLD) return;
+    chartDrag.moved = true;
+    chartDrag.panel.classList.add("dragging");
+    document.body.classList.add("chart-dragging");
+  }
+  event.preventDefault();
+  const grid = document.querySelector("#chart-grid");
+  const gridRect = grid.getBoundingClientRect();
+  const scroller = chartGridScroller();
+  const scrollLeft = scroller?.scrollLeft ?? 0;
+  const scrollTop = scroller?.scrollTop ?? 0;
+  const x = snapChartCoord(event.clientX - gridRect.left + scrollLeft - chartDrag.offsetX);
+  const y = snapChartCoord(event.clientY - gridRect.top + scrollTop - chartDrag.offsetY);
+  const clamped = clampChartPanelPosition(chartDrag.panel, x, y, { snap: true });
+  chartDrag.panel.style.left = `${clamped.x}px`;
+  chartDrag.panel.style.top = `${clamped.y}px`;
+  const anchorId = chartDrag.panel.id;
+  cancelAnimationFrame(chartDragResolveFrame);
+  chartDragResolveFrame = requestAnimationFrame(() => resolveChartLayout(anchorId));
+}
+
+function endChartDrag(event) {
+  if (!chartDrag) return;
+  if (event?.pointerId != null && chartDrag.pointerId !== event.pointerId) return;
+  const panel = chartDrag.panel;
+  const moved = chartDrag.moved;
+  cancelAnimationFrame(chartDragResolveFrame);
+  panel.classList.remove("dragging");
+  document.body.classList.remove("chart-dragging");
+  try { panel.releasePointerCapture?.(chartDrag.pointerId); } catch {}
+  chartDrag = null;
+  document.removeEventListener("pointermove", moveChartDrag);
+  document.removeEventListener("pointerup", endChartDrag);
+  document.removeEventListener("pointercancel", endChartDrag);
+  if (!moved) return;
+  const snapped = clampChartPanelPosition(
+    panel,
+    Number.parseInt(panel.style.left, 10) || 0,
+    Number.parseInt(panel.style.top, 10) || 0,
+    { snap: true },
+  );
+  panel.style.left = `${snapped.x}px`;
+  panel.style.top = `${snapped.y}px`;
+  resolveChartLayout(panel.id);
+  enforceMinimumChartGaps(panel.id);
+  clampAllChartPanelsInBounds({ snap: false });
+}
+
+document.querySelector("#chart-grid").addEventListener("pointerdown", startChartDrag);
 document.querySelector("#chart-grid").addEventListener("pointerdown", startChartResize);
+document.querySelector("#chart-organize")?.addEventListener("click", () => compactChartPanels(true));
+let chartBoundsFrame = 0;
+window.addEventListener("resize", () => {
+  if (state.view !== "charts") return;
+  cancelAnimationFrame(chartBoundsFrame);
+  chartBoundsFrame = requestAnimationFrame(() => clampAllChartPanelsInBounds());
+});
 document.querySelector("#chart-grid").addEventListener("pointermove", (event) => {
   if (chartResize) return;
   if (event.target.closest(".equity-chart")) { showFearGreedCursor(null); showFlowCursor(null); moveEquityCursor(event); return; }
@@ -368,7 +489,12 @@ elements.portfolioRows.closest("table")?.addEventListener("click", (event) => {
   }
   renderPortfolio(state.positions);
 });
-document.querySelector("#refresh-indices").addEventListener("click", loadMarketIndices);
+document.querySelector("#refresh-indices").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  if (button instanceof HTMLButtonElement) button.dataset.refreshing = "1";
+  loadMarketIndices();
+});
+bindIntradaySparkHover();
 elements.indicesRows.addEventListener("click", (event) => {
   const button = event.target.closest("[data-trend-symbol]");
   if (button) openTrend(button.dataset.trendSymbol, button.dataset.trendName, "1d", "indices");
@@ -395,6 +521,36 @@ document.querySelector("#refresh-capabilities").addEventListener("click", () => 
 document.querySelector("#add-mcp").addEventListener("click", () => openMcpForm());
 document.querySelector("#cancel-mcp").addEventListener("click", closeMcpForm);
 elements.mcpForm.addEventListener("submit", saveMcp);
+document.querySelector("#tavily-key-add-btn")?.addEventListener("click", () => {
+  const input = document.querySelector("#tavily-key-add");
+  const value = input?.value.trim() ?? "";
+  if (!value) {
+    showToast("请先粘贴要新增的 Key。");
+    return;
+  }
+  tavilyKeyEditor.pendingAdd.push({ value, mask: maskTavilyKeyPreview(value) });
+  input.value = "";
+  renderTavilyKeysEditor();
+});
+document.querySelector("#tavily-keys-list")?.addEventListener("click", (event) => {
+  const toggle = event.target.closest("[data-tavily-fp].tavily-key-toggle, .tavily-key-toggle[data-tavily-fp]");
+  if (toggle) {
+    const fingerprint = toggle.dataset.tavilyFp;
+    const item = tavilyKeyEditor.retained.find((entry) => entry.fingerprint === fingerprint);
+    if (item) item.remove = !item.remove;
+    renderTavilyKeysEditor();
+    return;
+  }
+  const pendingRemove = event.target.closest(".tavily-key-pending-remove");
+  if (pendingRemove) {
+    const index = Number.parseInt(pendingRemove.dataset.tavilyPending || "", 10);
+    if (Number.isInteger(index)) tavilyKeyEditor.pendingAdd.splice(index, 1);
+    renderTavilyKeysEditor();
+  }
+});
+document.querySelector("#close-tavily-probe")?.addEventListener("click", () => {
+  document.querySelector("#tavily-probe-dialog")?.close();
+});
 elements.mcpLedger.addEventListener("change", onMcpChange);
 elements.mcpLedger.addEventListener("click", onMcpClick);
 
@@ -423,17 +579,284 @@ async function loadDashboard() {
 }
 
 const CHART_PANEL_DEFAULT = { width: 480, height: 300 };
+const CHART_GRID_SNAP = 40;
+const CHART_PANEL_GAP = 12;
+const CHART_PANEL_ORDER = [
+  "rise-fall-panel",
+  "fear-greed-panel",
+  "equity-bond-panel",
+  "national-team-panel",
+  "industry-panorama-panel",
+];
+const CHART_PANEL_DEFAULT_POS = {
+  "rise-fall-panel": { x: 0, y: 0 },
+  "fear-greed-panel": { x: 440, y: 0 },
+  "equity-bond-panel": { x: 0, y: 400 },
+  "national-team-panel": { x: 540, y: 400 },
+  "industry-panorama-panel": { x: 0, y: 800 },
+};
 let chartResize = null;
 let chartResizeFrame = 0;
+let chartDrag = null;
+let chartDragResolveFrame = 0;
 
 function readChartSizes() {
   try { return JSON.parse(localStorage.getItem("livermore.chartSizes") || "{}"); }
   catch { return {}; }
 }
 
+function readChartPositions() {
+  try { return JSON.parse(localStorage.getItem("livermore.chartPositions") || "{}"); }
+  catch { return {}; }
+}
+
+function saveChartPosition(id, x, y) {
+  const positions = readChartPositions();
+  positions[id] = { x, y };
+  localStorage.setItem("livermore.chartPositions", JSON.stringify(positions));
+}
+
+function chartPanelPosition(id) {
+  const saved = readChartPositions()[id];
+  const x = Number(saved?.x);
+  const y = Number(saved?.y);
+  if (Number.isFinite(x) && Number.isFinite(y)) return { x, y };
+  return CHART_PANEL_DEFAULT_POS[id] || { x: 0, y: 0 };
+}
+
+function snapChartCoord(value) {
+  return Math.max(0, Math.round(value / CHART_GRID_SNAP) * CHART_GRID_SNAP);
+}
+
+function chartGridMaxWidth() {
+  const grid = document.querySelector("#chart-grid");
+  return Math.max(320, grid?.clientWidth ?? 0);
+}
+
+function clampChartPanelPosition(panel, x, y, options = {}) {
+  const width = panel.offsetWidth;
+  const maxX = Math.max(0, chartGridMaxWidth() - width);
+  const boundedX = Math.min(maxX, Math.max(0, x));
+  const boundedY = Math.max(0, y);
+  if (options.snap) {
+    return { x: snapChartCoord(boundedX), y: snapChartCoord(boundedY) };
+  }
+  return { x: boundedX, y: boundedY };
+}
+
+function syncChartPanelRect(rect) {
+  rect.x = Number.parseInt(rect.el.style.left, 10) || 0;
+  rect.y = Number.parseInt(rect.el.style.top, 10) || 0;
+  rect.w = rect.el.offsetWidth;
+  rect.h = rect.el.offsetHeight;
+}
+
+function clampAllChartPanelsInBounds(options = {}) {
+  if (chartState.expandedChart) return;
+  for (const rect of collectChartPanelRects()) {
+    syncChartPanelRect(rect);
+    const clamped = clampChartPanelPosition(rect.el, rect.x, rect.y, options);
+    rect.x = clamped.x;
+    rect.y = clamped.y;
+    applyChartPanelRect(rect);
+  }
+  saveAllChartPositions();
+  updateChartGridMinHeight();
+}
+
+function updateChartGridMinHeight() {
+  const grid = document.querySelector("#chart-grid");
+  if (!grid) return;
+  let maxBottom = 560;
+  grid.querySelectorAll(".chart-panel:not(.expanded)").forEach((panel) => {
+    const top = Number.parseInt(panel.style.top, 10) || 0;
+    maxBottom = Math.max(maxBottom, top + panel.offsetHeight + CHART_GRID_SNAP);
+  });
+  grid.style.minHeight = `${maxBottom}px`;
+}
+
+function collectChartPanelRects() {
+  const grid = document.querySelector("#chart-grid");
+  if (!grid) return [];
+  return Array.from(grid.querySelectorAll(".chart-panel:not(.expanded)")).map((panel) => ({
+    id: panel.id,
+    el: panel,
+    x: Number.parseInt(panel.style.left, 10) || 0,
+    y: Number.parseInt(panel.style.top, 10) || 0,
+    w: panel.offsetWidth,
+    h: panel.offsetHeight,
+  }));
+}
+
+function chartRectsOverlap(a, b) {
+  const gap = CHART_PANEL_GAP;
+  return a.x < b.x + b.w + gap
+    && a.x + a.w + gap > b.x
+    && a.y < b.y + b.h + gap
+    && a.y + a.h + gap > b.y;
+}
+
+function pushAwayFromAnchor(anchor, victim) {
+  const gap = CHART_PANEL_GAP;
+  const moves = [
+    { x: anchor.x + anchor.w + gap, y: victim.y },
+    { x: anchor.x - victim.w - gap, y: victim.y },
+    { x: victim.x, y: anchor.y + anchor.h + gap },
+    { x: victim.x, y: Math.max(0, anchor.y - victim.h - gap) },
+    { x: anchor.x + anchor.w + gap, y: anchor.y + anchor.h + gap },
+    { x: Math.max(0, anchor.x - victim.w - gap), y: anchor.y + anchor.h + gap },
+  ];
+  let best = null;
+  let bestScore = Infinity;
+  for (const move of moves) {
+    const clamped = clampChartPanelPosition(victim.el, move.x, move.y);
+    const probe = { ...victim, x: clamped.x, y: clamped.y };
+    if (chartRectsOverlap(anchor, probe)) continue;
+    const score = Math.abs(clamped.x - victim.x) + Math.abs(clamped.y - victim.y);
+    if (score < bestScore) {
+      bestScore = score;
+      best = clamped;
+    }
+  }
+  return best;
+}
+
+function applyChartPanelRect(rect) {
+  rect.el.style.left = `${rect.x}px`;
+  rect.el.style.top = `${rect.y}px`;
+}
+
+function saveAllChartPositions() {
+  const positions = readChartPositions();
+  for (const rect of collectChartPanelRects()) {
+    positions[rect.id] = { x: rect.x, y: rect.y };
+  }
+  localStorage.setItem("livermore.chartPositions", JSON.stringify(positions));
+}
+
+function enforceMinimumChartGaps(pinnedId = null) {
+  if (chartState.expandedChart || chartDrag) return;
+  for (let iteration = 0; iteration < 32; iteration += 1) {
+    const rects = collectChartPanelRects();
+    let fixed = false;
+    for (let i = 0; i < rects.length; i += 1) {
+      for (let j = i + 1; j < rects.length; j += 1) {
+        const a = rects[i];
+        const b = rects[j];
+        syncChartPanelRect(a);
+        syncChartPanelRect(b);
+        if (!chartRectsOverlap(a, b)) continue;
+        let anchor = a;
+        let victim = b;
+        if (pinnedId === b.id) {
+          anchor = b;
+          victim = a;
+        } else if (pinnedId !== a.id && (b.y > a.y || (b.y === a.y && b.x > a.x))) {
+          anchor = a;
+          victim = b;
+        }
+        const next = pushAwayFromAnchor(anchor, victim);
+        if (!next) continue;
+        victim.x = next.x;
+        victim.y = next.y;
+        applyChartPanelRect(victim);
+        fixed = true;
+      }
+    }
+    if (!fixed) break;
+  }
+  saveAllChartPositions();
+}
+
+function resolveChartLayout(anchorId) {
+  const rects = collectChartPanelRects();
+  const anchor = rects.find((rect) => rect.id === anchorId);
+  if (!anchor) return;
+  const victims = rects.filter((rect) => rect.id !== anchorId);
+  for (let iteration = 0; iteration < 48; iteration += 1) {
+    let moved = false;
+    syncChartPanelRect(anchor);
+    victims.sort((left, right) => {
+      const leftOverlap = Math.max(0, Math.min(anchor.x + anchor.w, left.x + left.w) - Math.max(anchor.x, left.x))
+        * Math.max(0, Math.min(anchor.y + anchor.h, left.y + left.h) - Math.max(anchor.y, left.y));
+      const rightOverlap = Math.max(0, Math.min(anchor.x + anchor.w, right.x + right.w) - Math.max(anchor.x, right.x))
+        * Math.max(0, Math.min(anchor.y + anchor.h, right.y + right.h) - Math.max(anchor.y, right.y));
+      return rightOverlap - leftOverlap;
+    });
+    for (const victim of victims) {
+      syncChartPanelRect(victim);
+      if (!chartRectsOverlap(anchor, victim)) continue;
+      const next = pushAwayFromAnchor(anchor, victim);
+      if (!next) {
+        const fallback = clampChartPanelPosition(victim.el, victim.x, anchor.y + anchor.h + CHART_PANEL_GAP);
+        victim.x = fallback.x;
+        victim.y = fallback.y;
+      } else {
+        victim.x = next.x;
+        victim.y = next.y;
+      }
+      applyChartPanelRect(victim);
+      moved = true;
+    }
+    for (let i = 0; i < victims.length; i += 1) {
+      for (let j = i + 1; j < victims.length; j += 1) {
+        const a = victims[i];
+        const b = victims[j];
+        syncChartPanelRect(a);
+        syncChartPanelRect(b);
+        if (!chartRectsOverlap(a, b)) continue;
+        const victim = b;
+        const fixed = a;
+        const next = pushAwayFromAnchor(fixed, victim);
+        if (next) {
+          victim.x = next.x;
+          victim.y = next.y;
+          applyChartPanelRect(victim);
+          moved = true;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+}
+
+function compactChartPanels(force = false) {
+  if (!force && (chartState.expandedChart || chartDrag || chartResize)) return;
+  const grid = document.querySelector("#chart-grid");
+  if (!grid) return;
+  const order = new Map(CHART_PANEL_ORDER.map((id, index) => [id, index]));
+  const rects = collectChartPanelRects().sort((left, right) => {
+    const leftIndex = order.get(left.id) ?? 99;
+    const rightIndex = order.get(right.id) ?? 99;
+    if (leftIndex !== rightIndex) return leftIndex - rightIndex;
+    return left.y - right.y || left.x - right.x;
+  });
+  const maxWidth = chartGridMaxWidth();
+  let x = 0;
+  let y = 0;
+  let rowHeight = 0;
+  for (const rect of rects) {
+    if (x > 0 && x + rect.w > maxWidth) {
+      x = 0;
+      y = snapChartCoord(y + rowHeight + CHART_PANEL_GAP);
+      rowHeight = 0;
+    }
+    rect.x = x;
+    rect.y = y;
+    applyChartPanelRect(rect);
+    x = rect.x + rect.w + CHART_PANEL_GAP;
+    rowHeight = Math.max(rowHeight, rect.h);
+  }
+  enforceMinimumChartGaps();
+  clampAllChartPanelsInBounds({ snap: false });
+}
+
 function chartPanelSize(id) {
   const saved = readChartSizes()[id];
-  const fallback = id === "equity-bond-panel" ? { width: 520, height: 360 } : id === "rise-fall-panel" ? { width: 400, height: 380 } : CHART_PANEL_DEFAULT;
+  const fallback = id === "equity-bond-panel" ? { width: 520, height: 360 }
+    : id === "rise-fall-panel" ? { width: 400, height: 380 }
+    : id === "industry-panorama-panel" ? { width: 640, height: 420 }
+    : CHART_PANEL_DEFAULT;
   const width = Number(saved?.width);
   const height = Number(saved?.height);
   return {
@@ -444,10 +867,12 @@ function chartPanelSize(id) {
 
 function chartPanelBox(id, body) {
   const size = chartPanelSize(id);
+  const pos = chartPanelPosition(id);
   const expanded = chartState.expandedChart === id;
   const icon = expanded ? "i-collapse" : "i-expand";
   const label = expanded ? "还原图表" : "放大图表";
-  return `<article class="chart-panel${expanded ? " expanded" : ""}" id="${id}" style="width:${size.width}px;height:${size.height}px">${body}<button class="icon-button chart-expand" type="button" data-chart-expand aria-pressed="${expanded}" aria-label="${label}"><svg class="icon"><use href="#${icon}"/></svg></button><span class="chart-panel-size">${size.width} × ${size.height}</span><button class="chart-resize" type="button" data-chart-resize aria-label="拖动调整图表大小"></button></article>`;
+  const place = expanded ? "" : `left:${pos.x}px;top:${pos.y}px;`;
+  return `<article class="chart-panel${expanded ? " expanded" : ""}" id="${id}" style="width:${size.width}px;height:${size.height}px;${place}">${body}<button type="button" class="chart-drag" data-chart-drag aria-label="拖动图表位置" title="拖动位置"></button><button class="icon-button chart-expand" type="button" data-chart-expand aria-pressed="${expanded}" aria-label="${label}"><svg class="icon"><use href="#${icon}"/></svg></button><span class="chart-panel-size">${size.width} × ${size.height}</span><button class="chart-resize" type="button" data-chart-resize aria-label="拖动调整图表大小"></button></article>`;
 }
 
 function syncChartPanelMetric(panel) {
@@ -465,6 +890,7 @@ function toggleChartExpand(id) {
   else if (id === "equity-bond-panel" && chartState.equityBond?.latest) renderEquityBondPanel();
   else if (id === "national-team-panel" && chartState.nationalTeam?.latest) renderNationalTeamPanel();
   else if (id === "rise-fall-panel" && chartState.riseFall?.success) renderRiseFallPanel();
+  else if (id === "industry-panorama-panel" && chartState.industryPanorama?.success) renderIndustryPanoramaPanel();
   else {
     const panel = document.getElementById(id);
     if (!panel) return;
@@ -495,9 +921,8 @@ function startChartResize(event) {
     startY: event.clientY,
     width: panel.offsetWidth,
     height: panel.offsetHeight,
+    moved: false,
   };
-  panel.classList.add("resizing");
-  document.body.classList.add("chart-resizing");
   document.addEventListener("pointermove", moveChartResize);
   document.addEventListener("pointerup", endChartResize);
   document.addEventListener("pointercancel", endChartResize);
@@ -505,6 +930,14 @@ function startChartResize(event) {
 
 function moveChartResize(event) {
   if (!chartResize) return;
+  if (!chartResize.moved) {
+    const dx = event.clientX - chartResize.startX;
+    const dy = event.clientY - chartResize.startY;
+    if (dx * dx + dy * dy < CHART_DRAG_THRESHOLD * CHART_DRAG_THRESHOLD) return;
+    chartResize.moved = true;
+    chartResize.panel.classList.add("resizing");
+    document.body.classList.add("chart-resizing");
+  }
   const grid = document.querySelector("#chart-grid");
   const maxWidth = Math.max(320, grid.clientWidth);
   const width = Math.min(maxWidth, Math.max(320, chartResize.width + event.clientX - chartResize.startX));
@@ -519,14 +952,22 @@ function moveChartResize(event) {
 function endChartResize() {
   if (!chartResize) return;
   const panel = chartResize.panel;
+  const moved = chartResize.moved;
+  cancelAnimationFrame(chartResizeFrame);
   panel.classList.remove("resizing");
   document.body.classList.remove("chart-resizing");
-  saveChartPanelSize(panel.id, panel.offsetWidth, panel.offsetHeight);
   chartResize = null;
   document.removeEventListener("pointermove", moveChartResize);
   document.removeEventListener("pointerup", endChartResize);
   document.removeEventListener("pointercancel", endChartResize);
+  if (!moved) return;
+  saveChartPanelSize(panel.id, panel.offsetWidth, panel.offsetHeight);
+  const clamped = clampChartPanelPosition(panel, Number.parseInt(panel.style.left, 10) || 0, Number.parseInt(panel.style.top, 10) || 0);
+  panel.style.left = `${clamped.x}px`;
+  panel.style.top = `${clamped.y}px`;
   layoutResizedChart(panel);
+  resolveChartLayout(panel.id);
+  clampAllChartPanelsInBounds();
 }
 
 function layoutResizedChart(panel) {
@@ -543,12 +984,15 @@ function mountChartPanel(html) {
   const current = document.getElementById(next.id);
   if (current) current.replaceWith(next);
   else document.querySelector("#chart-grid").append(next);
+  updateChartGridMinHeight();
 }
 
 async function loadCharts() {
   const grid = document.querySelector("#chart-grid");
-  grid.innerHTML = `${chartPanelBox("rise-fall-panel", `<p class="chart-empty">正在读取大A涨跌家数…</p>`)}${chartPanelBox("fear-greed-panel", `<p class="chart-empty">正在读取韭圈恐贪指数…</p>`)}${chartPanelBox("equity-bond-panel", `<p class="chart-empty">正在读取股债性价比…</p>`)}${chartPanelBox("national-team-panel", `<p class="chart-empty">正在汇总国家队宽基 ETF 净买卖…</p>`)}`;
-  await Promise.all([loadRiseFallChart(), loadFearGreedChart(), loadEquityBondChart(), loadNationalTeamChart()]);
+  grid.innerHTML = `${chartPanelBox("rise-fall-panel", `<p class="chart-empty">正在读取大A涨跌家数…</p>`)}${chartPanelBox("fear-greed-panel", `<p class="chart-empty">正在读取韭圈恐贪指数…</p>`)}${chartPanelBox("equity-bond-panel", `<p class="chart-empty">正在读取股债性价比…</p>`)}${chartPanelBox("national-team-panel", `<p class="chart-empty">正在汇总国家队宽基 ETF 净买卖…</p>`)}${chartPanelBox("industry-panorama-panel", `<p class="chart-empty">正在读取行业全景…</p>`)}`;
+  await Promise.all([loadRiseFallChart(), loadFearGreedChart(), loadEquityBondChart(), loadNationalTeamChart(), loadIndustryPanoramaChart()]);
+  enforceMinimumChartGaps();
+  clampAllChartPanelsInBounds({ snap: false });
 }
 
 async function loadFearGreedChart() {
@@ -601,6 +1045,146 @@ async function loadRiseFallChart() {
   } catch (error) {
     mountChartPanel(chartPanelBox("rise-fall-panel", `<header class="chart-panel-head"><div><p class="eyebrow">富途 · 沪深 A 股</p><h3>涨跌家数</h3></div></header><p class="chart-empty">${escapeHtml(error.message)}</p>`));
   }
+}
+
+function breadthColor(value) {
+  if (value == null || !Number.isFinite(value)) return "transparent";
+  const clamped = Math.max(0, Math.min(100, value));
+  if (document.documentElement.dataset.moyu === "on") {
+    const linear = Math.abs(clamped - 50) / 50;
+    const ratio = linear ** 0.65;
+    const gray = clamped >= 50
+      ? Math.round(247 - ratio * (247 - 22))
+      : Math.round(247 - ratio * (247 - 17));
+    return `rgb(${gray}, ${gray}, ${gray})`;
+  }
+  const linear = Math.abs(clamped - 50) / 50;
+  const ratio = linear ** 0.65;
+  const r = clamped >= 50 ? Math.round(255 - ratio * (255 - 207)) : Math.round(255 - ratio * 255);
+  const g = clamped >= 50 ? Math.round(255 - ratio * (255 - 42)) : Math.round(255 - ratio * (255 - 135));
+  const b = clamped >= 50 ? Math.round(255 - ratio * (255 - 42)) : Math.round(255 - ratio * (255 - 58));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function breadthTextClass(value) {
+  if (value == null || !Number.isFinite(value)) return "industry-panorama-muted";
+  const clamped = Math.max(0, Math.min(100, value));
+  const ratio = (Math.abs(clamped - 50) / 50) ** 0.65;
+  if (document.documentElement.dataset.moyu === "on") {
+    return ratio > 0.32 ? "industry-panorama-dark" : "industry-panorama-oncolor";
+  }
+  return ratio > 0.35 ? "industry-panorama-oncolor" : "industry-panorama-dark";
+}
+
+function panoramaWeightSpan(count, globalMax) {
+  if (!globalMax) return 2;
+  const ratio = count / globalMax;
+  if (ratio >= 0.9) return 6;
+  if (ratio >= 0.75) return 5;
+  if (ratio >= 0.55) return 4;
+  return 2;
+}
+
+function panoramaMinHeight(count, globalMax) {
+  if (!globalMax) return 52;
+  const ratio = count / globalMax;
+  if (ratio >= 0.9) return 76;
+  if (ratio >= 0.75) return 64;
+  return 52;
+}
+
+function buildIndustryPanoramaRows(industryMap, globalMax) {
+  const columnsPerRow = 22;
+  const orderedGroups = [...INDUSTRY_PANORAMA_GROUPS].sort((a, b) => {
+    const sum = (group) => group.industries.reduce((total, industry) => total + (industryMap.get(industry)?.totalCount || 0), 0);
+    return sum(b) - sum(a);
+  });
+  const tiles = orderedGroups.flatMap((group) => group.industries.map((industry) => {
+    const stat = industryMap.get(industry);
+    const count = stat?.totalCount ?? 0;
+    return {
+      industry,
+      breadthValue: stat?.breadthPct ?? null,
+      span: panoramaWeightSpan(count, globalMax),
+      minHeight: panoramaMinHeight(count, globalMax),
+    };
+  }));
+  const rows = [];
+  let currentRow = [];
+  let currentWidth = 0;
+  for (const tile of tiles) {
+    if (currentWidth + tile.span > columnsPerRow && currentRow.length > 0) {
+      rows.push(currentRow);
+      currentRow = [tile];
+      currentWidth = tile.span;
+    } else {
+      currentRow.push(tile);
+      currentWidth += tile.span;
+    }
+  }
+  if (currentRow.length > 0) rows.push(currentRow);
+  const lastRow = rows.at(-1);
+  if (lastRow?.length) {
+    let deficit = columnsPerRow - lastRow.reduce((sum, tile) => sum + tile.span, 0);
+    let idx = lastRow.length - 1;
+    while (deficit > 0) {
+      lastRow[idx].span += 1;
+      deficit -= 1;
+      idx -= 1;
+      if (idx < 0) idx = lastRow.length - 1;
+    }
+  }
+  return rows;
+}
+
+async function loadIndustryPanoramaChart() {
+  try {
+    const response = await fetch("/api/charts/industry-panorama?limit=1");
+    const data = await response.json();
+    if (!response.ok || !data.success) throw new Error(data.message || data.error || `HTTP ${response.status}`);
+    chartState.industryPanorama = data;
+    renderIndustryPanoramaPanel();
+  } catch (error) {
+    mountChartPanel(chartPanelBox("industry-panorama-panel", `<header class="chart-panel-head"><div><h3>今日行业全景</h3></div></header><p class="chart-empty">${escapeHtml(error.message)}</p>`));
+  }
+}
+
+function renderIndustryPanoramaPanel() {
+  const data = chartState.industryPanorama;
+  if (!data?.success || !data.dates?.length) return;
+  const latestDate = data.dates[0];
+  const industryMap = new Map();
+  for (const item of data.records || []) {
+    if (item.date !== latestDate || item.breadth_type !== "industry") continue;
+    industryMap.set(item.sector, {
+      breadthPct: Number.isFinite(Number(item.breadth_pct)) ? Number(item.breadth_pct) : null,
+      totalCount: Number(item.total_count || 0),
+    });
+  }
+  const globalMax = Math.max(1, ...Array.from(industryMap.values(), (item) => item.totalCount));
+  const rows = buildIndustryPanoramaRows(industryMap, globalMax);
+  const tiles = rows.map((row) => `
+      <div class="industry-panorama-row">
+        ${row.map((tile) => {
+    const href = `${INDUSTRY_PANORAMA_EXTERNAL}?industry=${encodeURIComponent(tile.industry)}`;
+    const label = escapeHtml(tile.industry);
+    const value = tile.breadthValue;
+    return `<a class="industry-panorama-tile ${breadthTextClass(value)}" href="${href}" target="_blank" rel="noopener noreferrer" style="grid-column:span ${tile.span} / span ${tile.span};min-height:${tile.minHeight}px;background-color:${breadthColor(value)}" title="高于 MA20 占比 ${value == null ? "—" : value.toFixed(1)}%"><span class="industry-panorama-value">${value == null ? "—" : value.toFixed(0)}</span><span class="industry-panorama-label">${label}</span></a>`;
+  }).join("")}
+      </div>`).join("");
+  const note = document.documentElement.dataset.moyu === "on"
+    ? "各行业高于 MA20 的占比（摸鱼模式为灰度显示）。"
+    : "各行业成分股收盘价高于 MA20 的占比；色越绿越偏强、越红越偏弱。";
+  mountChartPanel(chartPanelBox("industry-panorama-panel", `
+      <header class="chart-panel-head">
+        <div><h3>今日行业全景</h3></div>
+        <div class="chart-panel-tools">
+          <time>${escapeHtml(latestDate)}</time>
+          <button class="icon-button" type="button" data-refresh-charts aria-label="刷新图表">↻</button>
+        </div>
+      </header>
+      <p class="equity-note">${escapeHtml(note)}</p>
+      <div class="industry-panorama-wrap"><div class="industry-panorama-body">${tiles}</div></div>`));
 }
 
 function renderRiseFallPanel() {
@@ -701,9 +1285,9 @@ function renderEquityBondPanel() {
         </div>
         ${facts ? `<p class="equity-snapshot" title="${escapeHtml(factTitle)}">${facts}</p>` : ""}
       </header>
-      <div class="chart-switches">
-        <div class="chart-switch"><span>指数</span><div class="chart-ranges">${EQUITY_BOND_CHOICES.map(([code, label]) => `<button type="button" data-equity-index="${code}" class="${code === chartState.equityIndex ? "selected" : ""}">${label}</button>`).join("")}</div></div>
-        <div class="chart-switch"><span>口径</span><div class="chart-ranges">${EQUITY_BOND_METHODS.map(([method, label]) => `<button type="button" data-equity-pe="${method}" class="${method === chartState.equityPe ? "selected" : ""}">${label}</button>`).join("")}</div></div>
+      <div class="chart-switches chart-switches-equity">
+        <div class="chart-switch chart-switch-index"><span>指数</span><div class="chart-ranges">${EQUITY_BOND_CHOICES.map(([code, label]) => `<button type="button" data-equity-index="${code}" class="${code === chartState.equityIndex ? "selected" : ""}">${label}</button>`).join("")}</div></div>
+        <div class="chart-switch chart-switch-method"><span>口径</span><div class="chart-ranges">${EQUITY_BOND_METHODS.map(([method, label]) => `<button type="button" data-equity-pe="${method}" class="${method === chartState.equityPe ? "selected" : ""}">${label}</button>`).join("")}</div></div>
       </div>
       <div class="fear-readout equity-readout ${escapeHtml(latest.band)}">
         <strong>${latest.value.toFixed(2)}%</strong>
@@ -1423,7 +2007,13 @@ async function openChat(id) {
     const data = await response.json();
     state.sessionId = data.id; localStorage.setItem("livermore.sessionId", data.id);
     elements.messages.replaceChildren(elements.welcome); elements.welcome.hidden = data.messages.length > 0;
-    for (const message of data.messages) appendMessage(message.role, message.text + (message.error ? `\n\n对话没有完成：${message.error}` : ""), { source: message.text });
+    for (const message of data.messages) {
+      appendMessage(message.role, message.text + (message.error ? `\n\n对话没有完成：${message.error}` : ""), {
+        source: message.text,
+        thinking: message.thinking,
+        tools: message.tools,
+      });
+    }
     if (data.error && !data.messages.some((message) => message.error === data.error)) appendMessage("assistant", `对话没有完成：${data.error}`);
     document.querySelector("#chat-session-title").textContent = data.title;
     await setView("chat"); await loadChatHistory(); scrollMessages();
@@ -1503,19 +2093,52 @@ function trendDisplayCode(symbol) {
   return symbol.replace(/^(?:US|SH|SZ|HK|BJ)(?:[.:-]|(?=\d+$))|[.:-](?:US|SH|SZ|HK|BJ)$/g, "");
 }
 
-async function loadMarketIndices() {
-  const button = document.querySelector("#refresh-indices");
-  if (button.disabled) return;
-  const status = document.querySelector("#indices-load-status");
-  button.disabled = true;
-  status.hidden = false;
-  status.textContent = "正在读取指数日 K 与当日分时…";
+function indicesLoadingCell() {
+  return `<span class="cell-loading" aria-busy="true"><span class="btn-spinner" aria-hidden="true"></span></span>`;
+}
+
+const INDEX_FLOW_CACHE_KEY = "livermore.indexFundFlows";
+
+function loadIndexFundFlowCache() {
   try {
-    const response = await fetch("/api/indices");
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const { indices } = await response.json();
-    elements.indicesRows.innerHTML = indices.map((index) => `
-      <tr>
+    const parsed = JSON.parse(sessionStorage.getItem(INDEX_FLOW_CACHE_KEY) || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberIndexFundFlow(symbol, value) {
+  if (value == null || !Number.isFinite(value)) return;
+  state.indexFundFlows[symbol] = value;
+  try {
+    sessionStorage.setItem(INDEX_FLOW_CACHE_KEY, JSON.stringify(state.indexFundFlows));
+  } catch {
+    /* ignore quota */
+  }
+}
+
+function mergeIndexMainFlow(index) {
+  if (index.mainNetInflow != null) return index;
+  const cached = state.indexFundFlows?.[index.symbol];
+  if (cached == null) return index;
+  return { ...index, mainNetInflow: cached };
+}
+
+function renderIndicesRow(index, { flowPending = false, sparkPending = false } = {}) {
+  const merged = mergeIndexMainFlow(index);
+  const flowCell = flowPending && !merged.error && merged.mainNetInflow == null
+    ? indicesLoadingCell()
+    : renderMainFlow(merged);
+  const sparkCell = index.error
+    ? `<span class="spark-empty" title="${escapeHtml(index.error)}">—</span>`
+    : sparkPending
+      ? indicesLoadingCell()
+      : index.intraday
+        ? renderIntradaySpark(index.intraday)
+        : `<span class="spark-empty" title="${escapeHtml(index.intradayNote || "暂无分时")}">—</span>`;
+  return `
+      <tr data-index-symbol="${escapeHtml(index.symbol)}">
         <td>
           <button type="button" class="trend-link" data-trend-symbol="${escapeHtml(index.symbol)}" data-trend-name="${escapeHtml(index.name)}">
             <strong>${escapeHtml(index.name)}</strong>
@@ -1524,15 +2147,89 @@ async function loadMarketIndices() {
         </td>
         <td class="num">${index.error ? `<span title="${escapeHtml(index.error)}">暂不可用</span>` : formatPrice(index.latest, 2)}</td>
         <td class="num ${changeClass(index.dayChangePct)}">${formatChange(index.dayChangePct)}</td>
-        <td class="col-intraday">${index.error ? `<span class="spark-empty" title="${escapeHtml(index.error)}">—</span>` : index.intraday ? renderIntradaySpark(index.intraday) : `<span class="spark-empty" title="${escapeHtml(index.intradayNote || "暂无分时")}">—</span>`}</td>
+        <td class="num" data-label="成交额">${formatMoneyAmount(index.turnover)}</td>
+        <td class="num col-flow ${changeClass(merged.mainNetInflow)}" data-label="主力净流入">${flowCell}</td>
+        <td class="col-intraday" data-label="分时">${sparkCell}</td>
         <td>${renderTrendCell(index)}</td>
-      </tr>
-    `).join("");
+      </tr>`;
+}
+
+function paintIndicesTable(indices, options = {}) {
+  elements.indicesRows.innerHTML = indices.map((index) => renderIndicesRow(index, options)).join("");
+}
+
+function patchIndexRow(symbol, patch) {
+  const row = elements.indicesRows.querySelector(`tr[data-index-symbol="${CSS.escape(symbol)}"]`);
+  if (!row) return;
+  if (patch.mainNetInflow !== undefined) {
+    const value = patch.mainNetInflow;
+    if (value != null && Number.isFinite(value)) rememberIndexFundFlow(symbol, value);
+    const shown = value ?? state.indexFundFlows?.[symbol] ?? null;
+    const cell = row.querySelector("td.col-flow");
+    if (cell) {
+      cell.className = `num col-flow ${changeClass(shown)}`;
+      cell.innerHTML = renderMainFlow({ mainNetInflow: shown });
+    }
+  }
+  if (patch.intraday !== undefined || patch.intradayNote !== undefined) {
+    const cell = row.querySelector("td.col-intraday");
+    if (!cell) return;
+    if (patch.intraday) cell.innerHTML = renderIntradaySpark(patch.intraday);
+    else cell.innerHTML = `<span class="spark-empty" title="${escapeHtml(patch.intradayNote || "暂无分时")}">—</span>`;
+  }
+}
+
+async function loadMarketIndices() {
+  const button = document.querySelector("#refresh-indices");
+  if (button.disabled) return;
+  const status = document.querySelector("#indices-load-status");
+  button.disabled = true;
+  status.hidden = false;
+  status.textContent = "正在读取指数日 K…";
+  const refreshing = button.dataset.refreshing === "1";
+  try {
+    const response = await fetch(`/api/indices${refreshing ? "?refresh=1" : ""}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const { indices } = await response.json();
+    paintIndicesTable(indices, { flowPending: true, sparkPending: true });
     status.hidden = true;
+    const flowTask = fetch("/api/indices/fund-flow").then(async (res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    });
+    const sparkTask = fetch("/api/indices/intraday").then(async (res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    });
+    const applyIndexFlows = (flows) => {
+      const map = new Map((flows || []).map((item) => [item.symbol, item.mainNetInflow]));
+      elements.indicesRows.querySelectorAll("tr[data-index-symbol]").forEach((row) => {
+        const symbol = row.dataset.indexSymbol;
+        if (!symbol) return;
+        if (!map.has(symbol)) return;
+        const value = map.get(symbol);
+        if (value == null) return;
+        patchIndexRow(symbol, { mainNetInflow: value });
+      });
+    };
+    flowTask.then(({ flows }) => applyIndexFlows(flows)).catch(() => {
+      elements.indicesRows.querySelectorAll("tr[data-index-symbol]").forEach((row) => {
+        const symbol = row.dataset.indexSymbol;
+        if (!symbol || state.indexFundFlows?.[symbol] == null) return;
+        patchIndexRow(symbol, { mainNetInflow: state.indexFundFlows[symbol] });
+      });
+    });
+    sparkTask.then(({ sparks }) => {
+      for (const item of sparks || []) patchIndexRow(item.symbol, { intraday: item.intraday, intradayNote: item.intradayNote });
+    }).catch(() => {
+      elements.indicesRows.querySelectorAll("td.col-intraday .cell-loading").forEach((slot) => { slot.outerHTML = `<span class="spark-empty">—</span>`; });
+    });
+    await Promise.allSettled([flowTask, sparkTask]);
   } catch (error) {
     status.textContent = `指数读取失败（${error.message}），请刷新重试。`;
   } finally {
     button.disabled = false;
+    delete button.dataset.refreshing;
   }
 }
 
@@ -1921,7 +2618,7 @@ function renderMcp(mcp) {
     ${mcp.description ? `<p>${escapeHtml(mcp.description)}</p>` : ""}
     <dl>
       <div><dt>地址</dt><dd>${escapeHtml(mcp.endpoint)}</dd></div>
-      <div><dt>密钥</dt><dd>${mcp.hasApiKey ? "已保存" : "未填写"}</dd></div>
+      <div><dt>密钥</dt><dd>${mcp.id === "tavily" && mcp.tavilyKeys?.length ? `${mcp.tavilyKeys.length} 个 Key` : (mcp.hasApiKey ? "已保存" : "未填写")}</dd></div>
     </dl>
     ${mcp.lastError ? `<p class="mcp-error">${escapeHtml(mcp.lastError)}</p>` : ""}
     ${tools}
@@ -1934,6 +2631,131 @@ function renderMcp(mcp) {
   </article>`;
 }
 
+const tavilyKeyEditor = {
+  retained: [],
+  pendingAdd: [],
+};
+
+function maskTavilyKeyPreview(key) {
+  const trimmed = String(key || "").trim();
+  if (trimmed.length <= 10) return "••••••";
+  const head = trimmed.slice(0, 6);
+  const tail = trimmed.slice(-4);
+  const hidden = Math.max(trimmed.length - head.length - tail.length, 4);
+  return `${head}${"•".repeat(Math.min(hidden, 12))}${tail}`;
+}
+
+function renderTavilyKeysEditor() {
+  const list = document.querySelector("#tavily-keys-list");
+  const count = document.querySelector("#tavily-keys-count");
+  if (!list || !count) return;
+  const retainedActive = tavilyKeyEditor.retained.filter((item) => !item.remove).length;
+  count.textContent = String(retainedActive + tavilyKeyEditor.pendingAdd.length);
+  const rows = [];
+  for (const item of tavilyKeyEditor.retained) {
+    const badges = [];
+    if (item.exhausted) badges.push('<span class="tavily-key-badge exhausted">本月已耗尽</span>');
+  if (item.remove) badges.push('<span class="tavily-key-badge">待删除</span>');
+    rows.push(`<li class="tavily-key-row${item.remove ? " is-removed" : ""}" data-tavily-fp="${escapeHtml(item.fingerprint)}">
+      <span class="tavily-key-mask">#${item.index} ${escapeHtml(item.mask)}</span>
+      <span class="tavily-key-badges">${badges.join("")}</span>
+      <button class="secondary-action tavily-key-toggle" type="button" data-tavily-fp="${escapeHtml(item.fingerprint)}">${item.remove ? "撤销" : "删除"}</button>
+    </li>`);
+  }
+  tavilyKeyEditor.pendingAdd.forEach((item, index) => {
+    rows.push(`<li class="tavily-key-row is-pending" data-tavily-pending="${index}">
+      <span class="tavily-key-mask">新增 ${escapeHtml(item.mask)}</span>
+      <span class="tavily-key-badge">待保存</span>
+      <button class="secondary-action tavily-key-pending-remove" type="button" data-tavily-pending="${index}">移除</button>
+    </li>`);
+  });
+  list.innerHTML = rows.length
+    ? rows.join("")
+    : `<li class="tavily-key-row"><span class="tavily-key-mask">尚未配置 Key</span></li>`;
+}
+
+function resetTavilyKeysEditor(keys) {
+  tavilyKeyEditor.retained = (keys || []).map((item) => ({ ...item, remove: false }));
+  tavilyKeyEditor.pendingAdd = [];
+  const addField = document.querySelector("#tavily-key-add");
+  if (addField) addField.value = "";
+  renderTavilyKeysEditor();
+}
+
+function formatTavilyUsageLine(usage) {
+  if (!usage) return "";
+  const limit = usage.limit === null || usage.limit === undefined ? "不限" : usage.limit;
+  const parts = [`本月额度 ${usage.usage} / ${limit}`];
+  if (usage.searchUsage !== undefined) parts.push(`搜索 ${usage.searchUsage}`);
+  if (usage.currentPlan) parts.push(usage.currentPlan);
+  return parts.join(" · ");
+}
+
+function formatTavilyKeyProbeToast(probe) {
+  if (!probe?.keys?.length) return "";
+  const bad = probe.keys.filter((item) => !item.ok);
+  if (!bad.length) return `${probe.available}/${probe.total} 个 Key 全部可用。`;
+  const detail = bad.map((item) => `#${item.index}（${item.mask}）${item.error ? `：${item.error}` : ""}`).join("；");
+  return `${probe.available}/${probe.total} 个 Key 可用。不可用：${detail}`;
+}
+
+function openTavilyProbeDialog(probe, extra) {
+  const dialog = document.querySelector("#tavily-probe-dialog");
+  if (!dialog || !probe?.keys?.length) return;
+  const summary = document.querySelector("#tavily-probe-summary");
+  const list = document.querySelector("#tavily-probe-list");
+  const toolNote = extra?.toolCount ? `已注册 ${extra.toolCount} 个 MCP 工具。` : extra?.toolsFailed ? "工具登记未完成（详见各 Key MCP 状态）。" : "";
+  summary.textContent = `已对全部 ${probe.total} 个 Key 查询用量，并按用量重置本月状态；${probe.available} 个 MCP 连通可用。${extra?.poolExhaustedCount ? `其中 ${extra.poolExhaustedCount} 个用量已达上限。` : ""} ${toolNote}`.trim();
+  list.innerHTML = probe.keys.map((item) => {
+    const mcpStatus = item.ok
+      ? '<span class="tavily-probe-status ok">MCP 可用</span>'
+      : `<span class="tavily-probe-status bad">MCP 不可用</span>`;
+    const exhausted = item.poolExhausted
+      ? '<span class="tavily-key-badge exhausted">额度已用完</span>'
+      : "";
+    const usageLine = item.usage
+      ? `<p class="tavily-probe-usage">${escapeHtml(formatTavilyUsageLine(item.usage))}</p>`
+      : item.usageError
+        ? `<p class="tavily-probe-error">用量：${escapeHtml(item.usageError)}</p>`
+        : '<p class="tavily-probe-error">未获取用量</p>';
+    const err = item.error ? `<p class="tavily-probe-error">MCP：${escapeHtml(item.error)}</p>` : "";
+    return `<article class="tavily-probe-item">
+      <div class="tavily-probe-item-head">
+        <strong>#${item.index} ${escapeHtml(item.mask)}</strong>
+        <span class="tavily-probe-item-tags">${exhausted}${mcpStatus}</span>
+      </div>
+      ${usageLine}
+      ${err}
+    </article>`;
+  }).join("");
+  dialog.showModal();
+}
+
+function tavilyProbeDialogExtra(payload) {
+  const probe = payload.keyProbe;
+  if (!probe?.keys?.length) return null;
+  return {
+    toolCount: payload.toolCount ?? payload.tools?.length ?? 0,
+    toolsFailed: !payload.tools?.length && Boolean(payload.lastError),
+    poolExhaustedCount: probe.keys.filter((item) => item.poolExhausted).length,
+  };
+}
+
+function toastMcpRefresh(payload, mcpId) {
+  if (mcpId === "tavily" && payload.keyProbe?.keys?.length) {
+    openTavilyProbeDialog(payload.keyProbe, tavilyProbeDialogExtra(payload));
+    if (!payload.tools?.length && payload.lastError) showToast("用量已更新，工具登记未成功");
+    return;
+  }
+  const probeMsg = formatTavilyKeyProbeToast(payload.keyProbe);
+  if (probeMsg) {
+    const toolPart = payload.tools?.length ? `已注册 ${payload.tools.length} 个工具。` : "";
+    showToast(`${probeMsg}${toolPart ? ` ${toolPart}` : ""}`);
+    return;
+  }
+  showToast(payload.tools?.length ? `已检测到 ${payload.tools.length} 个工具` : "没有检测到工具");
+}
+
 function openMcpForm(mcp) {
   elements.mcpForm.hidden = false;
   document.querySelector("#add-mcp").hidden = true;
@@ -1944,6 +2766,7 @@ function openMcpForm(mcp) {
   const title = document.querySelector("#mcp-form-title");
   idField.value = mcp?.id || "";
   document.querySelector("#mcp-api-key").value = "";
+  document.querySelector("#mcp-tavily-keys-field").hidden = true;
   if (!mcp) {
     modeField.value = "create-json";
     apiField.hidden = true;
@@ -1962,10 +2785,12 @@ function openMcpForm(mcp) {
   }
   if (mcp.system) {
     modeField.value = "tavily-key";
-    apiField.hidden = false;
+    const tavilyField = document.querySelector("#mcp-tavily-keys-field");
+    apiField.hidden = true;
+    tavilyField.hidden = false;
     jsonField.hidden = true;
     title.textContent = mcp.name;
-    document.querySelector("#mcp-api-key").placeholder = mcp.hasApiKey ? "已保存，输入新值可覆盖" : "API Key";
+    resetTavilyKeysEditor(mcp.tavilyKeys);
     elements.mcpForm.querySelector("button[type=submit]").textContent = "保存";
     elements.mcpForm.scrollIntoView({ block: "nearest", behavior: "smooth" });
     return;
@@ -1986,8 +2811,10 @@ function closeMcpForm() {
   elements.mcpForm.hidden = true;
   elements.mcpForm.reset();
   document.querySelector("#mcp-api-key-field").hidden = false;
+  document.querySelector("#mcp-tavily-keys-field").hidden = true;
   document.querySelector("#mcp-json-field").hidden = true;
   document.querySelector("#add-mcp").hidden = false;
+  resetTavilyKeysEditor([]);
 }
 
 async function saveMcp(event) {
@@ -1997,9 +2824,24 @@ async function saveMcp(event) {
   try {
     let body;
     if (mode === "tavily-key") {
-      const apiKey = document.querySelector("#mcp-api-key").value.trim();
-      if (!apiKey) throw new Error("请填写 Tavily API Key。");
-      body = { apiKey };
+      const removeFingerprints = tavilyKeyEditor.retained.filter((item) => item.remove).map((item) => item.fingerprint);
+      const add = tavilyKeyEditor.pendingAdd.map((item) => item.value);
+      const addField = document.querySelector("#tavily-key-add").value.trim();
+      if (addField) add.push(addField);
+      const remaining = tavilyKeyEditor.retained.filter((item) => !item.remove).length;
+      if (!removeFingerprints.length && !add.length) {
+        if (remaining + add.length === 0) throw new Error("请至少保留或新增一个 Tavily API Key。");
+        closeMcpForm();
+        showToast("Key 没有变更");
+        return;
+      }
+      if (remaining + add.length === 0) throw new Error("不能删除全部 Key，请至少保留一个或新增 Key。");
+      body = {
+        tavilyKeyPatch: {
+          ...(removeFingerprints.length ? { removeFingerprints } : {}),
+          ...(add.length ? { add } : {}),
+        },
+      };
     } else {
       body = JSON.parse(document.querySelector("#mcp-json").value);
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("JSON 必须是对象。");
@@ -2019,7 +2861,11 @@ async function saveMcp(event) {
       const refreshed = await fetch(`/api/mcp/${encodeURIComponent(targetId)}/refresh`, { method: "POST" });
       if (!refreshed.ok) {
         const failure = await refreshed.json().catch(() => ({}));
-        showToast(failure.error || "已保存，工具检测失败");
+        if (targetId === "tavily" && failure.keyProbe?.keys?.length) openTavilyProbeDialog(failure.keyProbe);
+        else showToast(failure.error || formatTavilyKeyProbeToast(failure.keyProbe) || "已保存，工具检测失败");
+      } else {
+        const refreshedPayload = await refreshed.json().catch(() => ({}));
+        toastMcpRefresh(refreshedPayload, targetId);
       }
       await reloadCapabilities();
     }
@@ -2037,8 +2883,15 @@ async function onMcpChange(event) {
     if (toggle.checked) {
       const refreshed = await fetch(`/api/mcp/${encodeURIComponent(toggle.dataset.mcpToggle)}/refresh`, { method: "POST" });
       const payload = await refreshed.json().catch(() => ({}));
-      if (!refreshed.ok) showToast(payload.error || "已开启，但工具检测失败");
-      else showToast(payload.tools?.length ? `MCP 已开启，检测到 ${payload.tools.length} 个工具` : "MCP 已开启");
+      if (!refreshed.ok) {
+        if (toggle.dataset.mcpToggle === "tavily" && payload.keyProbe?.keys?.length) openTavilyProbeDialog(payload.keyProbe);
+        else showToast(payload.error || "已开启，但工具检测失败");
+      }
+      else {
+        const probeMsg = formatTavilyKeyProbeToast(payload.keyProbe);
+        if (probeMsg) showToast(`MCP 已开启。${probeMsg}`);
+        else showToast(payload.tools?.length ? `MCP 已开启，检测到 ${payload.tools.length} 个工具` : "MCP 已开启");
+      }
     } else {
       showToast("MCP 已关闭");
     }
@@ -2067,8 +2920,16 @@ async function onMcpClick(event) {
     if (refresh) {
       const response = await fetch(`/api/mcp/${encodeURIComponent(id)}/refresh`, { method: "POST" });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
-      showToast(payload.tools?.length ? `已检测到 ${payload.tools.length} 个工具` : "没有检测到工具");
+      if (!response.ok) {
+        if (id === "tavily" && payload.keyProbe?.keys?.length) {
+          openTavilyProbeDialog(payload.keyProbe, tavilyProbeDialogExtra(payload));
+          await reloadCapabilities();
+          loadDashboard();
+          return;
+        }
+        throw new Error(payload.error || `HTTP ${response.status}`);
+      }
+      toastMcpRefresh(payload, id);
     } else if (remove) {
       const name = card.querySelector("strong")?.childNodes[0]?.textContent?.trim() || "这个 MCP";
       if (!confirm(`删除 MCP「${name}」？`)) return;
@@ -2162,8 +3023,11 @@ async function sendMessage(rawMessage, options = {}) {
   autoSize();
   elements.welcome.hidden = true;
   appendMessage("user", message, { source: message, userIndex: replaceFrom });
-  const assistantBody = appendMessage("assistant", "");
+  const assistantBody = appendMessage("assistant", "", { liveProcess: true });
+  const assistantArticle = assistantBody.closest(".message.assistant");
+  const process = createMessageProcess(assistantArticle, { open: true, live: true });
   let accumulated = "";
+  let completed = false;
 
   try {
     if (!state.sessionId) {
@@ -2199,14 +3063,26 @@ async function sendMessage(rawMessage, options = {}) {
         } else if (event.type === "delta") {
           accumulated += event.data.text;
           assistantBody.innerHTML = renderReportMarkdown(accumulated);
-          const assistantArticle = assistantBody.closest(".message.assistant");
           if (assistantArticle) assistantArticle._sourceText = accumulated;
           scrollMessages();
-        } else if (event.type === "tool_start") {
+        } else if (event.type === "thinking") {
+          process.appendThinking(event.data.text || "");
           elements.toolActivity.hidden = false;
-          elements.toolLabel.textContent = toolLabel(event.data.name);
+          elements.toolLabel.textContent = "正在思考";
+          scrollMessages();
+        } else if (event.type === "tool_start") {
+          const label = toolLabel(event.data.name);
+          process.appendStep(`→ ${label}`);
+          process.setCurrent(label);
+          elements.toolActivity.hidden = false;
+          elements.toolLabel.textContent = label;
+          scrollMessages();
         } else if (event.type === "tool_end") {
+          const label = toolLabel(event.data.name);
+          process.appendStep(event.data.error ? `✗ ${label}` : `✓ ${label}`);
+          process.setCurrent(event.data.error ? "资料查询失败，正在调整回答" : "资料已读取，正在综合");
           elements.toolLabel.textContent = event.data.error ? "资料查询失败，正在调整回答" : "资料已读取，正在综合";
+          scrollMessages();
         } else if (event.type === "error") {
           throw new Error(event.data.message);
         }
@@ -2215,19 +3091,25 @@ async function sendMessage(rawMessage, options = {}) {
     }
     if (!accumulated) {
       assistantBody.textContent = "本次没有生成文本回答。";
-    } else {
-      const assistantArticle = assistantBody.closest(".message.assistant");
-      if (assistantArticle) assistantArticle._sourceText = accumulated;
+    } else if (assistantArticle) {
+      assistantArticle._sourceText = accumulated;
     }
+    completed = true;
+    process.finish();
   } catch (error) {
     assistantBody.innerHTML = `<p>对话没有完成：${escapeHtml(error.message)}</p>`;
+    process.finish({ failed: true });
   } finally {
     state.sending = false;
     delete document.body.dataset.sending;
     elements.send.disabled = false;
     elements.toolActivity.hidden = true;
-    if (state.sessionId) await openChat(state.sessionId);
-    await loadChatHistory();
+    if (!completed && state.sessionId) await openChat(state.sessionId);
+    else {
+      const title = state.chats.find((item) => item.id === state.sessionId)?.title;
+      if (title) document.querySelector("#chat-session-title").textContent = title;
+      await loadChatHistory();
+    }
     elements.prompt.focus();
     loadDashboard();
   }
@@ -2275,10 +3157,19 @@ function appendMessage(role, text, options = {}) {
   const label = document.createElement("div");
   label.className = "message-role";
   label.textContent = role === "user" ? "You" : "Livermore";
+  article.append(label);
+  if (role === "assistant") {
+    createMessageProcess(article, {
+      thinking: options.thinking,
+      tools: options.tools,
+      open: options.liveProcess === true,
+      live: options.liveProcess === true,
+    });
+  }
   const body = document.createElement("div");
   body.className = "message-body";
   body.innerHTML = renderReportMarkdown(text);
-  article.append(label, body);
+  article.append(body);
   const source = options.source ?? text;
   if (source) article._sourceText = source;
   if (role === "user") {
@@ -2297,6 +3188,91 @@ function appendMessage(role, text, options = {}) {
   elements.messages.append(article);
   scrollMessages();
   return body;
+}
+
+function createMessageProcess(article, options = {}) {
+  if (!article) {
+    return {
+      appendThinking() {},
+      appendStep() {},
+      setCurrent() {},
+      finish() {},
+    };
+  }
+  let root = article.querySelector(".message-thinking");
+  if (!root) {
+    root = document.createElement("details");
+    root.className = "message-thinking";
+    root.innerHTML = `
+      <summary><span class="message-thinking-title">思考过程</span><span class="message-thinking-current" hidden></span></summary>
+      <div class="message-thinking-body">
+        <ol class="message-thinking-steps" hidden></ol>
+        <pre class="message-thinking-text" hidden></pre>
+      </div>`;
+    const body = article.querySelector(".message-body");
+    if (body) article.insertBefore(root, body);
+    else article.append(root);
+  }
+  root.open = options.open === true;
+  root.dataset.live = options.live ? "on" : "off";
+  const body = root.querySelector(".message-thinking-body");
+  const steps = root.querySelector(".message-thinking-steps");
+  const text = root.querySelector(".message-thinking-text");
+  const current = root.querySelector(".message-thinking-current");
+  const title = root.querySelector(".message-thinking-title");
+  let thinking = typeof options.thinking === "string" ? options.thinking : "";
+  let status = body.querySelector(".message-thinking-status");
+  if (!status) {
+    status = document.createElement("p");
+    status.className = "message-thinking-status";
+    body.prepend(status);
+  }
+  const sync = () => {
+    const hasSteps = steps.children.length > 0;
+    const hasThinking = thinking.trim().length > 0;
+    const live = root.dataset.live === "on";
+    steps.hidden = !hasSteps;
+    text.hidden = !hasThinking;
+    text.textContent = thinking;
+    status.hidden = !live || hasSteps || hasThinking;
+    status.textContent = live ? "Agent 正在启动…" : "";
+    root.hidden = !hasSteps && !hasThinking && !live;
+  };
+  const appendThinking = (chunk) => {
+    if (!chunk) return;
+    thinking += chunk;
+    if (thinking.length > 16_000) thinking = thinking.slice(-12_000);
+    sync();
+  };
+  const appendStep = (line) => {
+    if (!line) return;
+    const last = steps.lastElementChild?.textContent;
+    if (last === line) return;
+    const item = document.createElement("li");
+    item.textContent = line;
+    steps.append(item);
+    while (steps.children.length > 40) steps.firstElementChild.remove();
+    sync();
+  };
+  const setCurrent = (label) => {
+    if (!label) {
+      current.hidden = true;
+      current.textContent = "";
+      return;
+    }
+    current.hidden = false;
+    current.textContent = label;
+  };
+  const finish = ({ failed = false } = {}) => {
+    root.dataset.live = "off";
+    setCurrent("");
+    title.textContent = failed ? "执行过程（未完成）" : "思考过程";
+    root.open = false;
+    sync();
+  };
+  for (const name of options.tools || []) appendStep(`→ ${toolLabel(name)}`);
+  sync();
+  return { appendThinking, appendStep, setCurrent, finish };
 }
 
 elements.messages.addEventListener("click", (event) => {
@@ -2635,13 +3611,17 @@ function renderAtrStop(position) {
   return position.atrStopLoss == null ? "—" : formatPrice(position.atrStopLoss);
 }
 
+function formatMoneyAmount(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  const amount = Number(value);
+  const absolute = Math.abs(amount);
+  if (absolute >= 100_000_000) return `${(amount / 100_000_000).toFixed(2)}亿`;
+  if (absolute >= 10_000) return `${(amount / 10_000).toFixed(2)}万`;
+  return amount.toFixed(2);
+}
+
 function renderMainFlow(position) {
-  if (position.mainNetInflow == null) return "—";
-  const value = Number(position.mainNetInflow);
-  const absolute = Math.abs(value);
-  if (absolute >= 100_000_000) return `${(value / 100_000_000).toFixed(2)}亿`;
-  if (absolute >= 10_000) return `${(value / 10_000).toFixed(2)}万`;
-  return value.toFixed(2);
+  return formatMoneyAmount(position.mainNetInflow);
 }
 
 function renderPriceAlerts(position) {
@@ -2685,6 +3665,7 @@ function riskLabel(value) {
 
 function toolLabel(name) {
   return ({
+    list_research_tasks: "正在读取研究任务列表",
     list_task_runs: "正在读取任务运行记录",
     get_task_run: "正在读取任务报告",
     query_a_share_main_fund_flow: "正在查询东方财富主力资金",

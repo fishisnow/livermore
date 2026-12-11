@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { McpServerRecord } from "../storage/database.js";
+import { createHttpMcpClient, type HttpMcpSession } from "../mcp/http-mcp.js";
+import { withTavilyMcpPool } from "../tavily/mcp.js";
+import type { TavilyKeyPool } from "../tavily/pool.js";
 import type { BriefingTaskDefinition, ReplayFile, SourceItem } from "./types.js";
 
 interface TavilyResult {
@@ -27,27 +31,32 @@ type McpClientFactory = (endpoint: URL) => McpSearchClient;
 
 export async function collectLiveSources(
   definition: BriefingTaskDefinition,
-  mcpUrl: string,
-  apiKey: string,
+  server: McpServerRecord,
+  pool: TavilyKeyPool,
   maxResults: number,
   now: Date,
   createClient: McpClientFactory = createTavilyMcpClient,
 ): Promise<SourceItem[]> {
-  const endpoint = new URL(mcpUrl);
-  if (!endpoint.searchParams.has("tavilyApiKey")) endpoint.searchParams.set("tavilyApiKey", apiKey);
-  const client = createClient(endpoint);
+  const create = (endpoint: URL): HttpMcpSession => {
+    const client = createClient(endpoint);
+    return {
+      connect: () => client.connect(),
+      listToolDescriptors: async () => {
+        const names = await client.listTools();
+        return names.map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } }));
+      },
+      callTool: (name, args) => client.callTool(name, args),
+      close: () => client.close(),
+    };
+  };
   const collected: SourceItem[] = [];
-  try {
-    await client.connect();
-    const tools = await client.listTools();
+  await withTavilyMcpPool(server, pool, async (session) => {
+    const tools = (await session.listToolDescriptors()).map((tool) => tool.name);
     const searchTool = ["tavily_search", "tavily-search"].find((name) => tools.includes(name));
     if (!searchTool) throw new Error("Tavily MCP server does not expose a search tool.");
-
     for (const query of definition.queries) {
-      const response = await client.callTool(searchTool, {
+      const response = await session.callTool(searchTool, {
         query: query.query,
-        // Tavily Remote MCP currently exposes topic as Literal["general"].
-        // Domain intent remains encoded in the query and local category.
         topic: "general",
         time_range: "day",
         search_depth: "advanced",
@@ -70,9 +79,7 @@ export async function collectLiveSources(
         }));
       }
     }
-  } finally {
-    await client.close();
-  }
+  }, create);
   return uniqueById(collected);
 }
 
