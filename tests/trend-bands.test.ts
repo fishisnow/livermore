@@ -66,13 +66,22 @@ describe("trend bands", () => {
     const model = buildIntradayTrendChart([
       { time: "2026-11-23 09:31:00", price: 10, avgPrice: 10, volume: 100, turnover: 1000 },
       { time: "2026-11-23 09:32:00", price: 10.2, avgPrice: 10.1, volume: 120, turnover: 1200 },
-    ]);
+    ], "SH.600000", 9.8);
     expect(model.intraday).toBe(true);
     expect(model.dates[0]).toBe("2026-11-23 09:30:00");
     expect(model.dates.at(-1)).toBe("2026-11-23 15:00:00");
     expect(model.linePrices?.filter((price) => price != null)).toEqual([10, 10.2]);
     expect(model.intradayAxisLabels?.["15:00"]).toBe("15:00");
     expect(model.direction).toBe("up");
+    expect(model.prevClose).toBe(9.8);
+  });
+
+  it("does not invent prevClose from vwap or the first trade", () => {
+    const model = buildIntradayTrendChart([
+      { time: "2026-11-23 09:31:00", price: 10, avgPrice: 10, volume: 100, turnover: 1000 },
+      { time: "2026-11-23 09:32:00", price: 10.2, avgPrice: 10.1, volume: 120, turnover: 1200 },
+    ]);
+    expect(model.prevClose).toBeNull();
   });
 
   it("does not leave an empty A-share slot at 13:00", () => {

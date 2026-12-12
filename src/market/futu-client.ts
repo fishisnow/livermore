@@ -353,9 +353,15 @@ export interface FutuRtPoint {
   turnover: number;
 }
 
-export async function queryFutuRtData(config: AppConfig, futuCode: string): Promise<FutuRtPoint[]> {
+export interface FutuRtData {
+  points: FutuRtPoint[];
+  /** 昨收；用于分时涨跌幅，不能用当日均价或首笔价代替。 */
+  prevClose: number | null;
+}
+
+export async function queryFutuRtData(config: AppConfig, futuCode: string): Promise<FutuRtData> {
   const output = await runFutuScript(config, futuRtDataScriptPath, [futuCode, "--json"], 45_000);
-  const parsed = parseJson<{ data?: Array<Record<string, unknown>>; error?: string }>(output, `Futu RT ${futuCode}`);
+  const parsed = parseJson<{ data?: Array<Record<string, unknown>>; prev_close?: number; error?: string }>(output, `Futu RT ${futuCode}`);
   if (parsed.error) throw new Error(parsed.error);
   const points = (parsed.data ?? []).flatMap((row) => {
     const time = text(row.time);
@@ -373,7 +379,17 @@ export async function queryFutuRtData(config: AppConfig, futuCode: string): Prom
     }];
   });
   if (points.length === 0) throw new Error("暂无分时数据。请确认 Futu OpenD 已连接且在交易时段。");
-  return points;
+  let prevClose = positiveNumber(parsed.prev_close) ?? null;
+  // 桌面工作区可能仍是旧版 get_rt_data.py（无 prev_close）；回退快照昨收。
+  if (prevClose == null) {
+    try {
+      const snapshot = (await readSnapshots(config, [futuCode])).get(futuCode);
+      prevClose = positiveNumber(snapshot?.prev_close) ?? null;
+    } catch {
+      prevClose = null;
+    }
+  }
+  return { points, prevClose };
 }
 
 export async function queryFutuHistoryKline(

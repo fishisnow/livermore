@@ -43,9 +43,17 @@ def get_rt_data(code, output_json=False):
         ret, data = ctx.get_rt_data(code)
         check_ret(ret, data, ctx, "获取分时数据")
 
+        prev_close = None
+        ret_snap, snap = ctx.get_market_snapshot([code])
+        if ret_snap == RET_OK and not is_empty(snap):
+            row = snap.iloc[0] if hasattr(snap, "iloc") else snap[0]
+            value = safe_float(safe_get(row, "prev_close_price", default=0))
+            if value and value > 0:
+                prev_close = value
+
         if is_empty(data):
             if output_json:
-                print(json.dumps({"code": code, "data": []}))
+                print(json.dumps({"code": code, "prev_close": prev_close, "data": []}))
             else:
                 print("无数据")
             return
@@ -62,10 +70,12 @@ def get_rt_data(code, output_json=False):
             })
 
         if output_json:
-            print(json.dumps({"code": code, "data": records}, ensure_ascii=False))
+            print(json.dumps({"code": code, "prev_close": prev_close, "data": records}, ensure_ascii=False))
         else:
             print("=" * 70)
             print(f"分时数据: {code}")
+            if prev_close is not None:
+                print(f"昨收: {prev_close}")
             print("=" * 70)
             print(f"  {'时间':<20} {'价格':>10} {'均价':>10} {'成交量':>12}")
             print("  " + "-" * 54)

@@ -207,13 +207,19 @@ export function mainlandSymbolFromFutuIndex(symbol: string): string | undefined 
 async function loadTrendChart(config: AppConfig, symbol: string, futuCode: string, ktype: TrendKtype, refresh = false): Promise<HoldingTrendChart> {
   const key = `${futuCode}:${ktype}`;
   const cached = cache.get(key);
-  if (!refresh && cached && Date.now() - cached.at < CACHE_TTL_MS) return { ...cached.chart, symbol };
+  // 分时用短缓存；不要误用日 K 的 10 分钟 TTL，否则会长期卡住错误的昨收。
+  const ttlMs = ktype === "rt" ? 60_000 : CACHE_TTL_MS;
+  if (!refresh && cached && Date.now() - cached.at < ttlMs) return { ...cached.chart, symbol };
   const yahooSymbol = futuCode === "US..IXIC" ? "^IXIC" : futuCode === "US..SPX" ? "^GSPC" : null;
   if (ktype === "rt") {
     if (yahooSymbol) throw new Error("该指数暂无分时图，请查看日 K。");
-    const ttl = 60_000;
-    if (!refresh && cached && Date.now() - cached.at < ttl) return { ...cached.chart, symbol };
-    const chart: HoldingTrendChart = { symbol, futuCode, ktype, ...buildIntradayTrendChart(await queryFutuRtData(config, futuCode), futuCode) };
+    const rt = await queryFutuRtData(config, futuCode);
+    const chart: HoldingTrendChart = {
+      symbol,
+      futuCode,
+      ktype,
+      ...buildIntradayTrendChart(rt.points, futuCode, rt.prevClose),
+    };
     cache.set(key, { at: Date.now(), chart });
     return chart;
   }

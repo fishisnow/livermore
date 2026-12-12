@@ -64,11 +64,14 @@ describe("market indices", () => {
     });
     vi.mocked(queryFutuRtData).mockImplementation(async (_config, code) => {
       if (code === "HK.800804") throw new Error("分时不可用");
-      return [
-        { time: "2025-04-01 09:31:00", price: 100, avgPrice: 100, volume: 1, turnover: 1 },
-        { time: "2025-04-01 09:32:00", price: 101, avgPrice: 100.5, volume: 1, turnover: 1 },
-        { time: "2025-04-01 09:33:00", price: 102, avgPrice: 101, volume: 1, turnover: 1 },
-      ];
+      return {
+        prevClose: 98.5,
+        points: [
+          { time: "2025-04-01 09:31:00", price: 100, avgPrice: 100, volume: 1, turnover: 1 },
+          { time: "2025-04-01 09:32:00", price: 101, avgPrice: 100.5, volume: 1, turnover: 1 },
+          { time: "2025-04-01 09:33:00", price: 102, avgPrice: 101, volume: 1, turnover: 1 },
+        ],
+      };
     });
 
     const indices = await loadMarketIndices(loadConfig({}));
@@ -84,7 +87,7 @@ describe("market indices", () => {
     expect(shSpark?.intraday?.vwap.filter((price) => price != null)).toEqual([100, 100.5, 101]);
     expect(shSpark?.intraday?.times?.[0]).toBe("2025-04-01 09:31:00");
     expect(shSpark?.intraday?.times?.at(-1)).toBe("2025-04-01 09:33:00");
-    expect(shSpark?.intraday?.prevClose).toBe(100);
+    expect(shSpark?.intraday?.prevClose).toBe(98.5);
     const shIndex = indices.find((item) => item.symbol === "SH.000001");
     expect(shIndex).toMatchObject({ turnover: 500_003_000_000, mainNetInflow: -9_600_000_000 });
     expect(indices.find((item) => item.symbol === "US..IXIC")).toMatchObject({ mainNetInflow: null });
@@ -95,10 +98,13 @@ describe("market indices", () => {
   it("attaches intraday spark to holding trend summaries", async () => {
     mockYahoo();
     vi.mocked(queryFutuHistoryKline).mockResolvedValue(bars);
-    vi.mocked(queryFutuRtData).mockResolvedValue([
-      { time: "2025-04-01 09:31:00", price: 10, avgPrice: 10, volume: 1, turnover: 1 },
-      { time: "2025-04-01 09:32:00", price: 10.2, avgPrice: 10.1, volume: 1, turnover: 1 },
-    ]);
+    vi.mocked(queryFutuRtData).mockResolvedValue({
+      prevClose: 9.8,
+      points: [
+        { time: "2025-04-01 09:31:00", price: 10, avgPrice: 10, volume: 1, turnover: 1 },
+        { time: "2025-04-01 09:32:00", price: 10.2, avgPrice: 10.1, volume: 1, turnover: 1 },
+      ],
+    });
     const trends = await loadHoldingTrends(loadConfig({}), [{
       symbol: "SH.600000",
       latestPrice: 10.2,

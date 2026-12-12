@@ -23,6 +23,13 @@ export async function prepareWorkspace(workspace, resources) {
   if (!await exists(path.join(workspace, 'skills'))) {
     await cp(path.join(resources, 'skills'), path.join(workspace, 'skills'), { recursive: true });
   }
+  // Always refresh the bundled futuapi scripts so quote bugfixes reach existing workspaces.
+  const shippedFutu = path.join(resources, 'skills', 'futuapi');
+  const workspaceFutu = path.join(workspace, 'skills', 'futuapi');
+  if (await exists(shippedFutu)) {
+    await mkdir(path.join(workspace, 'skills'), { recursive: true });
+    await cp(shippedFutu, workspaceFutu, { recursive: true, force: true });
+  }
 }
 
 export async function workspaceHasData(workspace) {

@@ -99,7 +99,11 @@ export function intradaySessionMinutes(market: IntradayMarket): string[] {
   return minutes;
 }
 
-export function buildIntradayTrendChart(points: IntradayPoint[], code?: string): TrendChartModel {
+export function buildIntradayTrendChart(
+  points: IntradayPoint[],
+  code?: string,
+  prevClose?: number | null,
+): TrendChartModel {
   if (points.length === 0) throw new Error("暂无分时数据。");
   const market = intradayMarketOf(code);
   const session = intradaySessionMinutes(market);
@@ -121,11 +125,14 @@ export function buildIntradayTrendChart(points: IntradayPoint[], code?: string):
   const first = traded[0] ?? points[0]!.price;
   const last = traded.at(-1) ?? points.at(-1)!.price;
   const direction: TrendDirection | null = last > first ? "up" : last < first ? "down" : "flat";
+  const previousClose = typeof prevClose === "number" && Number.isFinite(prevClose) && prevClose > 0
+    ? prevClose
+    : null;
   return {
     intraday: true,
     linePrices,
     vwap,
-    prevClose: vwap.find((value) => value != null) ?? first,
+    prevClose: previousClose,
     intradayAxisLabels: INTRADAY_AXIS[market],
     dates,
     candles,
