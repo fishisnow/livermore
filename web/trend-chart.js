@@ -141,6 +141,9 @@ function chartOption(model, options) {
 function intradayOption(model, options, colors) {
   const prices = model.linePrices ?? model.candles.map((candle) => candle[1]);
   const vwap = model.vwap ?? [];
+  const base = Number(model.prevClose);
+  const useChange = Number.isFinite(base) && base > 0;
+  const priceAxisIndex = useChange ? 1 : 0;
   const activity = trendActivity(model, options.turnoverOnly);
   const showActivity = options.showVolume && activity;
   const priceColor = options.moyu ? colors.up : INTRADAY_PRICE;
@@ -149,6 +152,7 @@ function intradayOption(model, options, colors) {
     {
       type: "line",
       name: "股价",
+      yAxisIndex: priceAxisIndex,
       data: prices,
       smooth: true,
       showSymbol: false,
@@ -161,7 +165,8 @@ function intradayOption(model, options, colors) {
   if (vwap.some((value) => value != null)) {
     series.push({
       type: "line",
-      name: "分时",
+      name: "均价",
+      yAxisIndex: priceAxisIndex,
       data: vwap,
       smooth: true,
       showSymbol: false,
@@ -170,11 +175,12 @@ function intradayOption(model, options, colors) {
       z: 2,
     });
   }
-  if (model.prevClose != null) {
+  if (useChange) {
     series.push({
       type: "line",
       name: "昨收",
-      data: new Array(model.dates.length).fill(model.prevClose),
+      yAxisIndex: priceAxisIndex,
+      data: new Array(model.dates.length).fill(base),
       showSymbol: false,
       lineStyle: { type: "dashed", width: 1, color: colors.muted, opacity: 0.7 },
       z: 1,
@@ -185,12 +191,17 @@ function intradayOption(model, options, colors) {
       type: "bar",
       name: activity.label,
       xAxisIndex: 1,
-      yAxisIndex: 1,
+      yAxisIndex: useChange ? 2 : 1,
       data: activity.values,
       barMaxWidth: 6,
       itemStyle: { color: colors.up, opacity: 0.35 },
     });
   }
+  const yAxis = useChange ? [changeAxis(colors), { ...priceAxis(colors), gridIndex: 0 }] : [priceAxis(colors)];
+  if (showActivity) {
+    yAxis.push({ gridIndex: 1, scale: true, axisLabel: { show: false }, splitLine: { show: false } });
+  }
+  const side = { left: useChange ? 64 : 12, right: 64 };
   return {
     animation: false,
     legend: { show: false },
@@ -204,16 +215,14 @@ function intradayOption(model, options, colors) {
     },
     grid: showActivity
       ? [
-          { left: 12, right: 58, top: 16, bottom: 168 },
-          { left: 12, right: 58, height: 96, bottom: 36 },
+          { ...side, top: 16, bottom: 168 },
+          { ...side, height: 96, bottom: 36 },
         ]
-      : [{ left: 12, right: 58, top: 16, bottom: 36 }],
+      : [{ ...side, top: 16, bottom: 36 }],
     xAxis: showActivity
       ? [intradayCategoryAxis(model, colors, true), intradayCategoryAxis(model, colors, false, 1)]
       : [intradayCategoryAxis(model, colors, true)],
-    yAxis: showActivity
-      ? [priceAxis(colors), { gridIndex: 1, scale: true, axisLabel: { show: false }, splitLine: { show: false } }]
-      : [priceAxis(colors)],
+    yAxis,
     dataZoom: insideDataZoom(showActivity, 0, 100),
     series,
   };
@@ -333,18 +342,62 @@ function priceAxis(colors) {
   };
 }
 
+function changeAxis(colors) {
+  return {
+    scale: true,
+    gridIndex: 0,
+    position: "left",
+    axisLabel: {
+      color: colors.muted,
+      fontSize: 11,
+      formatter: (value) => formatChangePct(value),
+    },
+    axisPointer: {
+      label: { formatter: ({ value }) => formatChangePct(value) },
+    },
+    splitLine: { show: false },
+  };
+}
+
+function toChangePct(price, base) {
+  if (typeof price !== "number" || !Number.isFinite(price) || !(base > 0)) return null;
+  return ((price - base) / base) * 100;
+}
+
+function formatChangePct(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "";
+  const text = Math.abs(number) < 0.005 ? "0.00" : number.toFixed(2);
+  return `${number > 0 ? "+" : ""}${text}%`;
+}
+
+/** 以当日最高价与最低价的中点为中心，向两侧等距展开。不把昨收拉进范围。 */
+function intradayPriceBounds(prices) {
+  const traded = prices.filter((value) => typeof value === "number");
+  if (!traded.length) return null;
+  const high = Math.max(...traded);
+  const low = Math.min(...traded);
+  const mid = (high + low) / 2;
+  const half = Math.max((high - low) / 2, high * 0.002, 0.01);
+  const span = half * 1.08;
+  return { min: mid - span, max: mid + span };
+}
+
 function fitPriceScale(chart, model) {
   if (model.intraday) {
     const prices = (model.linePrices ?? []).filter((value) => typeof value === "number");
-    if (!prices.length) return;
-    let min = Math.min(...prices);
-    let max = Math.max(...prices);
-    if (model.prevClose != null) {
-      min = Math.min(min, model.prevClose);
-      max = Math.max(max, model.prevClose);
-    }
-    const padding = (max - min) * 0.08 || max * 0.01 || 1;
-    chart.setOption({ yAxis: [{ min: min - padding, max: max + padding }] });
+    const base = Number(model.prevClose);
+    const hasBase = Number.isFinite(base) && base > 0;
+    const bounds = intradayPriceBounds(prices);
+    if (!bounds) return;
+    chart.setOption({
+      yAxis: hasBase
+        ? [
+            { min: toChangePct(bounds.min, base), max: toChangePct(bounds.max, base) },
+            { min: bounds.min, max: bounds.max },
+          ]
+        : [{ min: bounds.min, max: bounds.max }],
+    });
     return;
   }
   const zoom = chart.getOption().dataZoom?.[0] ?? {};
@@ -375,14 +428,14 @@ function intradayTooltip(params, model, colors, activity) {
   const rows = Array.isArray(params) ? params : [params];
   const row = rows.find((item) => item.seriesName === "股价") ?? rows[0];
   if (!row) return "";
-  const price = Number(row.data);
+  const price = Number(model.linePrices?.[row.dataIndex] ?? row.data);
   if (!Number.isFinite(price)) return "";
   const base = Number(model.prevClose);
-  const change = Number.isFinite(base) && base > 0 ? ((price - base) / base) * 100 : null;
+  const change = Number.isFinite(base) && base > 0 ? toChangePct(price, base) : null;
   const tone = change == null ? colors.ink : change >= 0 ? colors.up : colors.down;
   const avg = model.vwap?.[row.dataIndex];
   const amount = activity?.values[row.dataIndex];
-  const changeText = change == null ? "—" : `${change >= 0 ? "+" : ""}${change.toFixed(2)}%`;
+  const changeText = change == null ? "—" : formatChangePct(change);
   return [
     `<div style="min-width:168px">`,
     `<strong>${model.dates[row.dataIndex] ?? ""}</strong>`,

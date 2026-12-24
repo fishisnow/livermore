@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var traceWindows: [NSWindow] = []
     private var settingsWindow: NSWindow?
     private var settingsFields: [String: NSTextField] = [:]
+    private var settingsPasteMonitor: Any?
+    private var futuOpenApiSignAlgPopup: NSPopUpButton?
     private var cursorToggle: NSButton?
     private var cursorStatusLabel: NSTextField?
     private var apiSettingsBeforeCursor: [String: String] = [:]
@@ -162,6 +164,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         let radar = view.addItem(withTitle: "雷达", action: #selector(navigateWorkspace(_:)), keyEquivalent: "5")
         radar.tag = 4; radar.target = self
+        let politicalRisk = view.addItem(withTitle: "政治风险预警", action: #selector(navigateWorkspace(_:)), keyEquivalent: "6")
+        politicalRisk.tag = 5; politicalRisk.target = self
         view.addItem(.separator())
         view.addItem(withTitle: "持仓行情", action: #selector(togglePortfolioBar), keyEquivalent: "").target = self
         view.addItem(withTitle: "切换侧边栏", action: #selector(toggleSidebar), keyEquivalent: "\\").target = self
@@ -295,7 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc private func toggleSidebar() { webView.evaluateJavaScript("window.livermoreUI?.toggleSidebar()") }
     @objc private func toggleInspector() { webView.evaluateJavaScript("window.livermoreUI?.toggleInspector()") }
     @objc private func navigateWorkspace(_ sender: NSMenuItem) {
-        let names = ["chat", "portfolio", "tasks", "capabilities", "radar"]
+        let names = ["chat", "portfolio", "tasks", "capabilities", "radar", "political-risk"]
         guard names.indices.contains(sender.tag) else { return }
         showMain(); webView.evaluateJavaScript("void window.livermoreUI?.setView('\(names[sender.tag])')")
     }
@@ -391,47 +395,105 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @objc private func openSettings() {
         if let existing = settingsWindow { existing.makeKeyAndOrderFront(nil); return }
-        let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 700),
-                                styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 760),
+                                styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         settings.title = "Livermore 设置"; settings.isReleasedWhenClosed = false
+        settings.minSize = NSSize(width: 640, height: 560)
         let content = NSView(frame: settings.contentView!.bounds)
+        content.autoresizingMask = [.width, .height]
         let raw = (try? String(contentsOf: workspace.appendingPathComponent(".env"), encoding: .utf8)) ?? ""
         let values = Dictionary(raw.components(separatedBy: .newlines).compactMap { line -> (String, String)? in
             let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2, !line.trimmingCharacters(in: .whitespaces).hasPrefix("#") else { return nil }
-            return (String(parts[0]).trimmingCharacters(in: .whitespaces), String(parts[1]).trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'")))
+            return (String(parts[0]).trimmingCharacters(in: .whitespaces), unquotedEnvValue(String(parts[1])))
         }, uniquingKeysWith: { _, last in last })
+
+        let documentHeight = 980
+        let document = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: documentHeight))
+        var top = documentHeight - 16
+
+        let modelBox = addSettingsSection(to: document, title: "模型", top: &top, height: 330)
         let toggle = NSButton(checkboxWithTitle: "使用 Cursor 订阅账号", target: self, action: #selector(toggleCursor))
-        toggle.frame = NSRect(x: 24, y: 646, width: 290, height: 24)
+        toggle.frame = NSRect(x: 16, y: 268, width: 290, height: 24)
         toggle.state = values["PI_PROVIDER"] == "cursor" ? .on : .off
-        cursorToggle = toggle; content.addSubview(toggle)
+        cursorToggle = toggle; modelBox.addSubview(toggle)
         for (index, button) in [("登录 Cursor", #selector(loginCursor)), ("检查状态", #selector(checkCursor)), ("可用模型", #selector(cursorModels))].enumerated() {
             let action = NSButton(title: button.0, target: self, action: button.1)
-            action.bezelStyle = .rounded; action.frame = NSRect(x: 24 + index * 150, y: 601, width: 138, height: 30)
-            content.addSubview(action)
+            action.bezelStyle = .rounded; action.frame = NSRect(x: 16 + index * 150, y: 230, width: 138, height: 30)
+            modelBox.addSubview(action)
         }
         let cursorStatus = NSTextField(labelWithString: "Pi 原生工具调用 · 独立浏览器授权 · 不读取 IDE 或 CLI 凭据。")
-        cursorStatus.frame = NSRect(x: 24, y: 573, width: 548, height: 22); cursorStatus.textColor = .secondaryLabelColor
-        cursorStatusLabel = cursorStatus; content.addSubview(cursorStatus)
-        let definitions = [("模型供应商", "PI_PROVIDER", "deepseek"), ("模型名称", "PI_MODEL", "deepseek-v4-flash"),
-                           ("API 地址", "PI_BASE_URL", "https://api.deepseek.com"), ("模型 API Key", "PI_API_KEY", values["DEEPSEEK_API_KEY"] ?? ""),
-                           ("飞书 App ID", "FEISHU_APP_ID", ""), ("飞书 App Secret", "FEISHU_APP_SECRET", ""),
-                           ("Futu OpenD 地址", "FUTU_OPEND_HOST", "127.0.0.1"), ("Futu OpenD 端口", "FUTU_OPEND_PORT", "11111")]
-        for (index, definition) in definitions.enumerated() {
-            let (title, key, fallback) = definition
-            let y = 520 - index * 48
-            let label = NSTextField(labelWithString: title); label.frame = NSRect(x: 24, y: y + 3, width: 130, height: 20)
-            let field: NSTextField = key.contains("KEY") || key.contains("SECRET") ? NSSecureTextField() : NSTextField()
-            field.frame = NSRect(x: 164, y: y, width: 408, height: 28); field.stringValue = values[key].flatMap { $0.isEmpty ? nil : $0 } ?? fallback
-            settingsFields[key] = field; content.addSubview(label); content.addSubview(field)
-        }
+        cursorStatus.frame = NSRect(x: 16, y: 204, width: 560, height: 22); cursorStatus.textColor = .secondaryLabelColor
+        cursorStatusLabel = cursorStatus; modelBox.addSubview(cursorStatus)
+        addSettingsField(to: modelBox, title: "模型供应商", key: "PI_PROVIDER", value: values["PI_PROVIDER"].flatMap { $0.isEmpty ? nil : $0 } ?? "deepseek", y: 160, width: 408)
+        addSettingsField(to: modelBox, title: "模型名称", key: "PI_MODEL", value: values["PI_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? "deepseek-v4-flash", y: 120, width: 408)
+        addSettingsField(to: modelBox, title: "API 地址", key: "PI_BASE_URL", value: values["PI_BASE_URL"].flatMap { $0.isEmpty ? nil : $0 } ?? "https://api.deepseek.com", y: 80, width: 408)
+        addSettingsField(to: modelBox, title: "模型 API Key", key: "PI_API_KEY", value: values["PI_API_KEY"].flatMap { $0.isEmpty ? nil : $0 } ?? (values["DEEPSEEK_API_KEY"] ?? ""), y: 40, width: 408)
+
+        let feishuBox = addSettingsSection(to: document, title: "飞书", top: &top, height: 140)
+        addSettingsField(to: feishuBox, title: "飞书 App ID", key: "FEISHU_APP_ID", value: values["FEISHU_APP_ID"] ?? "", y: 68, width: 408)
+        addSettingsField(to: feishuBox, title: "飞书 App Secret", key: "FEISHU_APP_SECRET", value: values["FEISHU_APP_SECRET"] ?? "", y: 28, width: 408)
+
+        let opendBox = addSettingsSection(to: document, title: "富途 OpenD", top: &top, height: 140)
+        addSettingsField(to: opendBox, title: "OpenD 地址", key: "FUTU_OPEND_HOST", value: values["FUTU_OPEND_HOST"].flatMap { $0.isEmpty ? nil : $0 } ?? "127.0.0.1", y: 68, width: 408)
+        addSettingsField(to: opendBox, title: "OpenD 端口", key: "FUTU_OPEND_PORT", value: values["FUTU_OPEND_PORT"].flatMap { $0.isEmpty ? nil : $0 } ?? "11111", y: 28, width: 408)
+
+        let openApiBox = addSettingsSection(to: document, title: "富途 OpenAPI", top: &top, height: 188)
+        addSettingsField(to: openApiBox, title: "AppKey", key: "FUTU_OPENAPI_APP_KEY", value: values["FUTU_OPENAPI_APP_KEY"] ?? "", y: 108, width: 408)
+        let signAlgLabel = NSTextField(labelWithString: "签名算法"); signAlgLabel.frame = NSRect(x: 16, y: 71, width: 130, height: 20)
+        let signAlgPopup = NSPopUpButton(frame: NSRect(x: 156, y: 68, width: 408, height: 28), pullsDown: false)
+        signAlgPopup.addItems(withTitles: ["Ed25519", "RSA-SHA256"])
+        signAlgPopup.selectItem(withTitle: values["FUTU_OPENAPI_SIGN_ALG"] == "RSA-SHA256" ? "RSA-SHA256" : "Ed25519")
+        futuOpenApiSignAlgPopup = signAlgPopup
+        openApiBox.addSubview(signAlgLabel); openApiBox.addSubview(signAlgPopup)
+        addSettingsField(to: openApiBox, title: "私钥", key: "FUTU_OPENAPI_PRIVATE_KEY", value: loadedFutuOpenApiPrivateKey(values), y: 28, width: 292)
+        settingsFields["FUTU_OPENAPI_PRIVATE_KEY"]?.placeholderString = "粘贴私钥，或选择 .pk / .pem 文件"
+        let chooseKey = NSButton(title: "选择文件", target: self, action: #selector(chooseFutuOpenApiPrivateKey))
+        chooseKey.bezelStyle = .rounded; chooseKey.frame = NSRect(x: 456, y: 28, width: 108, height: 28)
+        openApiBox.addSubview(chooseKey)
+
         apiSettingsBeforeCursor = ["PI_PROVIDER": values["PI_PROVIDER"] ?? "deepseek", "PI_MODEL": values["PI_MODEL"] ?? "deepseek-v4-flash", "PI_BASE_URL": values["PI_BASE_URL"] ?? ""]
         applyCursorState()
-        let note = NSTextField(wrappingLabelWithString: "设置仅保存在本机 .env。后台模式下保存配置后，请再次选择“启用后台定时任务”以应用更改。")
-        note.frame = NSRect(x: 24, y: 65, width: 548, height: 40); note.textColor = .secondaryLabelColor; content.addSubview(note)
+
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 78, width: 640, height: 682))
+        scroll.autoresizingMask = [.width, .height]
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.documentView = document
+        content.addSubview(scroll)
+        let note = NSTextField(wrappingLabelWithString: "设置仅保存在本机。私钥以密文显示，并复制到应用数据目录。后台模式下保存配置后，请再次选择“启用后台定时任务”以应用更改。")
+        note.frame = NSRect(x: 24, y: 42, width: 592, height: 32); note.textColor = .secondaryLabelColor
+        note.autoresizingMask = [.width, .maxYMargin]
+        content.addSubview(note)
         let save = NSButton(title: "保存并重新连接", target: self, action: #selector(saveSettings))
-        save.bezelStyle = .rounded; save.frame = NSRect(x: 385, y: 20, width: 190, height: 32); content.addSubview(save)
+        save.bezelStyle = .rounded; save.frame = NSRect(x: 426, y: 12, width: 190, height: 32)
+        save.autoresizingMask = [.minXMargin, .maxYMargin]
+        content.addSubview(save)
         settings.contentView = content; settings.center(); settings.makeKeyAndOrderFront(nil); settingsWindow = settings
+        installPrivateKeyPasteMonitor()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, documentHeight - Int(scroll.contentView.bounds.height))))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func installPrivateKeyPasteMonitor() {
+        removePrivateKeyPasteMonitor()
+        settingsPasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command),
+                  event.charactersIgnoringModifiers?.lowercased() == "v",
+                  let field = self.settingsFields["FUTU_OPENAPI_PRIVATE_KEY"],
+                  let editor = field.currentEditor(),
+                  self.settingsWindow?.firstResponder === editor,
+                  let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return event }
+            field.stringValue = self.normalizePrivateKey(text)
+            return nil
+        }
+    }
+
+    private func removePrivateKeyPasteMonitor() {
+        if let monitor = settingsPasteMonitor {
+            NSEvent.removeMonitor(monitor)
+            settingsPasteMonitor = nil
+        }
     }
 
     @objc private func toggleCursor() {
@@ -494,16 +556,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let filename = workspace.appendingPathComponent(".env")
         do {
             var lines = try String(contentsOf: filename, encoding: .utf8).components(separatedBy: .newlines)
-            for (key, field) in settingsFields {
+            try persistFutuOpenApiPrivateKey(settingsFields["FUTU_OPENAPI_PRIVATE_KEY"]?.stringValue ?? "", lines: &lines)
+            for (key, field) in settingsFields where key != "FUTU_OPENAPI_PRIVATE_KEY" {
                 let serialized = try JSONSerialization.data(withJSONObject: field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), options: [.fragmentsAllowed, .withoutEscapingSlashes])
                 let replacement = "\(key)=\(String(decoding: serialized, as: UTF8.self))"
                 lines.removeAll { $0.split(separator: "=", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces) == key }
                 lines.append(replacement)
             }
+            let signAlg = futuOpenApiSignAlgPopup?.titleOfSelectedItem == "RSA-SHA256" ? "RSA-SHA256" : "Ed25519"
+            let signAlgSerialized = try JSONSerialization.data(withJSONObject: signAlg, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+            lines.removeAll { $0.split(separator: "=", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces) == "FUTU_OPENAPI_SIGN_ALG" }
+            lines.append("FUTU_OPENAPI_SIGN_ALG=\(String(decoding: signAlgSerialized, as: UTF8.self))")
             try lines.joined(separator: "\n").write(to: filename, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: filename.path)
-            settingsWindow?.close(); settingsWindow = nil; settingsFields.removeAll(); reconnect()
+            removePrivateKeyPasteMonitor()
+            settingsWindow?.close(); settingsWindow = nil; settingsFields.removeAll(); futuOpenApiSignAlgPopup = nil; reconnect()
         } catch { showError(error.localizedDescription) }
+    }
+
+    private func addSettingsSection(to document: NSView, title: String, top: inout Int, height: Int) -> NSView {
+        top -= height
+        let box = NSBox(frame: NSRect(x: 16, y: top, width: 608, height: height))
+        box.title = title
+        box.titlePosition = .atTop
+        document.addSubview(box)
+        top -= 12
+        return box.contentView ?? box
+    }
+
+    private func addSettingsField(to content: NSView, title: String, key: String, value: String, y: Int, width: Int) {
+        let label = NSTextField(labelWithString: title); label.frame = NSRect(x: 16, y: y + 3, width: 130, height: 20)
+        let field: NSTextField = key == "FUTU_OPENAPI_PRIVATE_KEY" ? NSSecureTextField() : NSTextField()
+        field.frame = NSRect(x: 156, y: y, width: width, height: 28); field.stringValue = value
+        settingsFields[key] = field; content.addSubview(label); content.addSubview(field)
+    }
+
+    private func loadedFutuOpenApiPrivateKey(_ values: [String: String]) -> String {
+        if let path = values["FUTU_OPENAPI_PRIVATE_KEY_PATH"], !path.isEmpty,
+           let pem = try? String(contentsOfFile: path, encoding: .utf8) {
+            let normalized = normalizePrivateKey(pem)
+            if !normalized.isEmpty { return normalized }
+        }
+        return normalizePrivateKey(values["FUTU_OPENAPI_PRIVATE_KEY"] ?? "")
+    }
+
+    private func normalizePrivateKey(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func persistFutuOpenApiPrivateKey(_ raw: String, lines: inout [String]) throws {
+        let pem = normalizePrivateKey(raw)
+        let destination = workspace.appendingPathComponent("futu-openapi-private.pem")
+        lines.removeAll { line in
+            let key = line.split(separator: "=", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces)
+            return key == "FUTU_OPENAPI_PRIVATE_KEY" || key == "FUTU_OPENAPI_PRIVATE_KEY_PATH"
+        }
+        if pem.isEmpty {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            lines.append("FUTU_OPENAPI_PRIVATE_KEY_PATH=")
+            return
+        }
+        try pem.write(to: destination, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+        let serialized = try JSONSerialization.data(withJSONObject: destination.path, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+        lines.append("FUTU_OPENAPI_PRIVATE_KEY_PATH=\(String(decoding: serialized, as: UTF8.self))")
+    }
+
+    private func unquotedEnvValue(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("\""), let data = trimmed.data(using: .utf8),
+           let decoded = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) as? String {
+            return decoded
+        }
+        return trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+    }
+
+    @objc private func chooseFutuOpenApiPrivateKey() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "选择创建 AppKey 时保存的私钥文件，支持 .pk、.pem、.key"
+        panel.allowsOtherFileTypes = true
+        panel.allowedContentTypes = []
+        guard panel.runModal() == .OK, let source = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: source)
+            let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+            let pem = normalizePrivateKey(text)
+            guard !pem.isEmpty else { showError("所选私钥文件为空。"); return }
+            settingsFields["FUTU_OPENAPI_PRIVATE_KEY"]?.stringValue = pem
+        } catch { showError("无法读取私钥文件，请确认它是文本格式的 .pk 或 PEM 文件。") }
     }
 
     private func openTrace(_ url: URL) {

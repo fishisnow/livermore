@@ -1,3 +1,10 @@
+import { loadRiskMarketHistory, type RiskHistoryWindow } from "./political-risk/history.js";
+import { beginSse } from "./watch/sse.js";
+import { createPoliticalRiskFromEvent } from "./political-risk/create-from-event.js";
+import { checkWatch } from "./watch/service.js";
+import { createPoliticalRiskTools } from "./political-risk/tools.js";
+import { PoliticalRiskError } from "./political-risk/store.js";
+import { refreshRiskMarket, searchMarkets } from "./political-risk/polymarket.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
@@ -56,7 +63,7 @@ const server = createServer(async (request, response) => {
       sendSse(response, "error", { message: error instanceof Error ? error.message : String(error) });
       response.end();
     } else {
-      sendJson(response, error instanceof TaskSettingsError || error instanceof ChatSessionError || error instanceof McpConfigError || error instanceof WatchError ? error.statusCode : 500, { error: error instanceof Error ? error.message : String(error) });
+      sendJson(response, error instanceof TaskSettingsError || error instanceof ChatSessionError || error instanceof McpConfigError || error instanceof WatchError || error instanceof PoliticalRiskError ? error.statusCode : 500, { error: error instanceof Error ? error.message : String(error) });
     }
   }
 });
@@ -105,7 +112,42 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     readJson: readJsonBody,
     notify: (notice: SignalNotice) => publishWatchNotice(notice),
   })) return;
-  if (request.method === "GET" && url.pathname === "/api/health") {
+  if (request.method === "GET" && url.pathname === "/api/political-risks") {
+    sendJson(response, 200, database.politicalRisks.list().map(risk => database.politicalRisks.detail(risk)));
+  } else if (request.method === "GET" && url.pathname === "/api/political-risks/search") {
+    const query = url.searchParams.get("q")?.trim();
+    if (!query || query.length > 200) throw new PoliticalRiskError("请输入市场关键词。");
+    sendJson(response, 200, await searchMarkets(query));
+  } else if (request.method === "GET" && /^\/api\/political-risks\/[^/]+\/history$/.test(url.pathname)) {
+    const risk = database.politicalRisks.get(url.pathname.split("/")[3]!);
+    if (!risk) throw new PoliticalRiskError("风险不存在。", 404);
+    const range = url.searchParams.get("range") ?? "1w";
+    if (!["1d", "1w", "1m"].includes(range)) throw new PoliticalRiskError("无效的时间范围。");
+    sendJson(response, 200, await loadRiskMarketHistory(database, risk, range as RiskHistoryWindow));
+  } else if (request.method === "POST" && url.pathname === "/api/political-risks") {
+    const body = await readJsonBody(request);
+    const stream = request.headers.accept?.includes("text/event-stream");
+    if (stream) beginSse(response);
+    const saved = await createPoliticalRiskFromEvent(body, {
+      database, config, telemetry,
+      ...(stream ? { onProgress: (text: string) => sendSse(response, "progress", { text }) } : {}),
+    });
+    const payload = { created: saved.created, linked: saved.linked, risk: database.politicalRisks.detail(saved.risk) };
+    if (stream) { sendSse(response, "done", payload); response.end(); }
+    else sendJson(response, saved.created ? 201 : 200, payload);
+  } else if (request.method === "POST" && /^\/api\/political-risks\/[^/]+\/(refresh|end|bind|check)$/.test(url.pathname)) {
+    const id = url.pathname.split("/")[3]!;
+    const risk = database.politicalRisks.get(id);
+    if (!risk) throw new PoliticalRiskError("风险不存在。", 404);
+    if (url.pathname.endsWith("/refresh")) await refreshRiskMarket(database, risk);
+    else if (url.pathname.endsWith("/check")) {
+      await checkWatch(database, risk.watchId, { config, database, telemetry, notify: publishWatchNotice });
+    } else if (url.pathname.endsWith("/bind")) {
+      const updated = database.politicalRisks.bindMarket(id, await readJsonBody(request));
+      await refreshRiskMarket(database, updated);
+    } else database.watches.setStatus(risk.watchId, "ended", new Date().toISOString());
+    sendJson(response, 200, database.politicalRisks.detail(database.politicalRisks.get(id)!));
+  } else if (request.method === "GET" && url.pathname === "/api/health") {
     sendJson(response, 200, {
       ok: true,
       service: "livermore-agent-web",
@@ -373,7 +415,7 @@ async function chat(request: IncomingMessage, response: ServerResponse): Promise
 
 async function capabilitySnapshot(refresh = false) {
   const skills = await listSkillDescriptors(refresh);
-  const tools = [createReportTool(), ...createRuntimeTools(config, database)].map((tool) => ({
+  const tools = [createReportTool(), ...createRuntimeTools(config, database), ...createPoliticalRiskTools(database, "chat")].map((tool) => ({
     name: tool.name,
     label: tool.label,
     description: tool.description,

@@ -135,6 +135,9 @@ describe("interactive Agent runtime tools", () => {
     expect(tools.find((item) => item.name === "search_investment_web")).toBeUndefined();
     expect(tools.find((item) => item.name === "query_futu_market")).toBeDefined();
     expect(tools.find((item) => item.name === "query_futu_news")).toBeDefined();
+    expect(tools.find((item) => item.name === "query_hk_southbound_flow")).toBeDefined();
+    expect(tools.find((item) => item.name === "run_futu_cli")).toBeDefined();
+    expect(tools.find((item) => item.name === "fetch_futu_skill_content")).toBeDefined();
     const fundFlowTool = tools.find((item) => item.name === "query_a_share_main_fund_flow");
     expect(fundFlowTool).toBeDefined();
     const rankTool = tools.find((item) => item.name === "query_a_share_main_fund_flow_rank");

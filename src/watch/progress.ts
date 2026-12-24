@@ -9,6 +9,7 @@ const TOOL_LABELS: Record<string, string> = {
   "tavily-search": "网页搜索",
   query_futu_news: "富途资讯",
   query_futu_market: "行情快照",
+  query_hk_southbound_flow: "港股南向资金",
   read_market_indices: "指数环境",
   register_evidence: "登记证据",
   complete_watch_check: "提交检查结论",

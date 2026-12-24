@@ -18,7 +18,7 @@ const env = {
   LIVERMORE_DESKTOP: '1',
   LIVERMORE_WEB_PORT: String(port),
   LIVERMORE_WEB_UI_URL: origin,
-  PATH: [path.join(resources, 'bin'), '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin'].join(':'),
+  PATH: [path.join(resources, 'bin'), path.join(homedir(), '.futu', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin'].join(':'),
 };
 const children = new Set();
 const statusFile = path.join(workspace, 'data', 'runtime', 'desktop-status.json');

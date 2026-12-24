@@ -1,3 +1,4 @@
+import { riskPresentationParameters, riskPresentationInstructions, parseRiskPresentation, type RiskPresentation } from "../political-risk/presentation.js";
 import { ROOT_CONTEXT, type Context } from "@opentelemetry/api";
 import { Type } from "@sinclair/typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -43,6 +44,7 @@ export interface WatchAgentResult {
   summary: string;
   agentNote: string;
   narrativePatch: WatchNarrativePatch | null;
+  politicalRiskPresentation?: RiskPresentation;
   turnCount: number;
   searchUsed: boolean;
   usage: RunUsage;
@@ -50,6 +52,7 @@ export interface WatchAgentResult {
 
 interface CompletionPayload {
   summary: string;
+  politicalRiskPresentation?: RiskPresentation;
   agentNote?: string | undefined;
   queriesUsed?: string[] | undefined;
   narrative?: {
@@ -70,6 +73,7 @@ const evidenceParameters = Type.Object({
 
 const completeParameters = Type.Object({
   summary: Type.String({ minLength: 8, maxLength: 400 }),
+  politicalRiskPresentation: Type.Optional(riskPresentationParameters),
   agentNote: Type.Optional(Type.String({ maxLength: 600 })),
   queriesUsed: Type.Optional(Type.Array(Type.String({ minLength: 2, maxLength: 160 }), { maxItems: 8 })),
   narrative: Type.Optional(Type.Object({
@@ -94,6 +98,7 @@ export async function runWatchCheckAgent(input: WatchAgentInput): Promise<WatchA
     usage: emptyUsage(input.config.modelCostCurrency),
   });
 
+  const politicalRisk = input.database.politicalRisks.list().find(risk => risk.watchId === input.watch.id);
   const mcp = resolveBriefingMcp(input.database.listMcpServers());
   if (mcp.state !== "ready" && !input.watch.scope.symbols.length) {
     return empty(unavailableSearchMessage(mcp.state));
@@ -125,7 +130,7 @@ export async function runWatchCheckAgent(input: WatchAgentInput): Promise<WatchA
     tools: registerTools,
     includeReportTool: false,
     maxTurns: input.config.watchAgentMaxTurns,
-    systemPromptAppend: watchAgentSystemPrompt(input.config.watchAgentMaxTurns),
+    systemPromptAppend: watchAgentSystemPrompt(input.config.watchAgentMaxTurns) + (politicalRisk ? "\n这是政治风险检查。请在 complete_watch_check 的 politicalRiskPresentation 字段更新结构化研判。" + riskPresentationInstructions + "\n如果旧节点仍有效，保留它们；新节点应基于证据。可调用 list_portfolio_positions 优先分析用户持仓。" : ""),
   });
 
   const parentContext = input.parentContext ?? ROOT_CONTEXT;
@@ -161,7 +166,7 @@ export async function runWatchCheckAgent(input: WatchAgentInput): Promise<WatchA
       })
     : () => {};
   try {
-    await agent.prompt(buildWatchAgentUserPrompt(input));
+    await agent.prompt(buildWatchAgentUserPrompt(input) + (politicalRisk ? "\n## 已登记政治风险\n" + JSON.stringify(politicalRisk) : ""));
   } finally {
     unsubscribeProgress();
     observation.unsubscribe();
@@ -188,6 +193,7 @@ export async function runWatchCheckAgent(input: WatchAgentInput): Promise<WatchA
   const summary = completion.summary.trim();
   const agentNote = (completion.agentNote ?? "").trim() || summary;
   const narrativePatch = narrativeFromPayload(completion.narrative);
+  const politicalRiskPresentation = politicalRisk ? parseRiskPresentation(completion.politicalRiskPresentation) : undefined;
 
   return {
     ok: true,
@@ -197,6 +203,7 @@ export async function runWatchCheckAgent(input: WatchAgentInput): Promise<WatchA
     summary,
     agentNote,
     narrativePatch,
+    ...(politicalRiskPresentation ? { politicalRiskPresentation } : {}),
     turnCount,
     searchUsed,
     usage,
@@ -229,7 +236,8 @@ function createWatchAgentTools(
       hooks.onSearchUsed();
       for (const keyword of keywords) hooks.onQuery(keyword);
     },
-  }).filter((tool) => ["query_futu_news", "query_futu_market"].includes(tool.name));
+  }).filter((tool) => ["query_futu_news", "query_futu_market"].includes(tool.name) ||
+    (tool.name === "list_portfolio_positions" && input.database.politicalRisks.list().some(risk => risk.watchId === input.watch.id)));
 
   const mcpTools = createMcpAgentTools(input.database.listMcpServers(), { database: input.database, config: input.config }).map((tool) => ({
     ...tool,
@@ -294,6 +302,7 @@ function createWatchAgentTools(
         if (agentNote) payload.agentNote = agentNote;
         if (row.queriesUsed) payload.queriesUsed = row.queriesUsed;
         if (row.narrative) payload.narrative = row.narrative;
+        if (row.politicalRiskPresentation) payload.politicalRiskPresentation = row.politicalRiskPresentation;
         const result = hooks.complete(payload);
         return { content: [{ type: "text" as const, text: result.message }], details: {}, terminate: true };
       },

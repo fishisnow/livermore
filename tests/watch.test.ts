@@ -384,7 +384,7 @@ describe("雷达调度", () => {
     expect(isWatchDue({
       status: "active",
       lastCheckedAt: null,
-      latestFinishedAt: failedTwice[1],
+      latestFinishedAt: failedTwice[1]!,
       recentFailedAt: failedTwice,
       now: afterTwo,
       timeZone: "Asia/Shanghai",
@@ -393,7 +393,7 @@ describe("雷达调度", () => {
     expect(isWatchDue({
       status: "active",
       lastCheckedAt: null,
-      latestFinishedAt: failedThrice[2],
+      latestFinishedAt: failedThrice[2]!,
       recentFailedAt: failedThrice,
       now: new Date(open.getTime() + 120 * 60_000),
       timeZone: "Asia/Shanghai",

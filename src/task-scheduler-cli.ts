@@ -1,3 +1,4 @@
+import { refreshDuePoliticalRisks } from "./political-risk/polymarket.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { loadConfig } from "./config.js";
@@ -23,6 +24,7 @@ async function tick() {
     } catch (error) {
       console.error(`雷达调度：${error instanceof Error ? error.message : error}`);
     }
+    if (config.taskSchedulerEnabled) await refreshDuePoliticalRisks(database);
     await mkdir(runtimeDirectory, { recursive: true });
     await writeFile(path.join(runtimeDirectory, "task-scheduler.json"), JSON.stringify({ checkedAt: new Date().toISOString(), dispatched: runs, watchDispatched }), { mode: 0o600 });
   } catch (error) { console.error(`Task scheduler: ${error instanceof Error ? error.message : error}`); }

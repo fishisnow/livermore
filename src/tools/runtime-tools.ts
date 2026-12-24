@@ -13,6 +13,9 @@ import {
   queryFutuNews,
 } from "../market/futu-client.js";
 import { queryEastmoneyMainFundFlow, queryEastmoneyMainFundFlowRank } from "../market/eastmoney-fund-flow.js";
+import { queryHkSouthboundFlow } from "../market/futu-southbound.js";
+import { runFutuCli } from "../market/futu-cli.js";
+import { fetchFutuSkillContent } from "../market/futu-skill-content.js";
 import { isMainlandSecurity, normalizeSecurityCode } from "../market/normalized-market.js";
 import { projectRoot, projectSkillsDirectory, reportsDirectory, resourceRoot } from "../project-paths.js";
 import type { InvestmentDatabase, TaskName } from "../storage/database.js";
@@ -57,6 +60,25 @@ const getRunParameters = Type.Object({
 
 const skillParameters = Type.Object({
   name: Type.String({ minLength: 1, maxLength: 120 }),
+  file: Type.Optional(Type.String({
+    minLength: 1,
+    maxLength: 200,
+    description: "Optional relative file inside the skill directory, such as references/cli-parameters.md. Defaults to SKILL.md.",
+  })),
+});
+
+const futuCliParameters = Type.Object({
+  args: Type.Array(Type.String({ minLength: 1, maxLength: 200 }), {
+    minItems: 1,
+    maxItems: 40,
+    description: "Read-only futu CLI arguments, for example [\"quote\", \"HK.00700\", \"--format\", \"json\"].",
+  }),
+});
+
+const futuSkillContentParameters = Type.Object({
+  path: Type.Union([Type.Literal("/news_search"), Type.Literal("/stock_feed")]),
+  query: Type.Optional(Type.Record(Type.String(), Type.String())),
+  userAgent: Type.Optional(Type.String({ maxLength: 120 })),
 });
 
 const securityListParameters = Type.Object({
@@ -267,6 +289,21 @@ export function createRuntimeTools(
         }
       },
     } satisfies AgentTool<any>] : []),
+    {
+      name: "query_hk_southbound_flow",
+      label: "Query Hong Kong southbound flow",
+      description: "Query same-day or latest available southbound Stock Connect net buy amount and shares for named Hong Kong stocks through Futu OpenAPI REST. Amounts are CNY net figures: positive means net inflow, negative means net outflow. The API does not split per-stock buy and sell amounts. Do not use this tool for A-shares, market-wide southbound totals, latest price, RSI, or MACD. Requires FUTU_OPENAPI_APP_KEY and the matching private key.",
+      parameters: securityListParameters,
+      async execute(_id, rawParams) {
+        const params = rawParams as { symbols: string[] };
+        try {
+          const result = await queryHkSouthboundFlow(config, params.symbols);
+          return textResult(JSON.stringify(result, null, 2), !result.success);
+        } catch (error) {
+          return textResult(errorMessage(error), true);
+        }
+      },
+    } satisfies AgentTool<any>,
     ...(existsSync(futuNewsScriptPath) ? [{
       name: "query_futu_news",
       label: "Query Futu holding news",
@@ -283,6 +320,34 @@ export function createRuntimeTools(
         }
       },
     } satisfies AgentTool<any>] : []),
+    {
+      name: "run_futu_cli",
+      label: "Run read-only Futu CLI",
+      description: "Run a read-only official futu CLI query for installed Futu skills such as futu-quote and the unusual-* skills. Pass arguments without the futu executable. Trading, account mutation, login, and watchlist writes are blocked.",
+      parameters: futuCliParameters,
+      async execute(_id, rawParams) {
+        const params = rawParams as { args: string[] };
+        try {
+          return textResult(await runFutuCli(params.args));
+        } catch (error) {
+          return textResult(errorMessage(error), true);
+        }
+      },
+    },
+    {
+      name: "fetch_futu_skill_content",
+      label: "Fetch Futu skill content",
+      description: "Call the public Futu content APIs used by futu-news-search, futu-stock-digest, and futu-comment-sentiment. path must be /news_search or /stock_feed.",
+      parameters: futuSkillContentParameters,
+      async execute(_id, rawParams) {
+        const params = rawParams as { path: string; query?: Record<string, string>; userAgent?: string };
+        try {
+          return textResult(await fetchFutuSkillContent(params));
+        } catch (error) {
+          return textResult(errorMessage(error), true);
+        }
+      },
+    },
     {
       name: "list_available_skills",
       label: "List Livermore skills",
@@ -301,16 +366,26 @@ export function createRuntimeTools(
     {
       name: "read_skill",
       label: "Read installed skill",
-      description: "Read one installed SKILL.md by its exact name. Use list_available_skills first and apply only skills relevant to the user's request.",
+      description: "Read one installed skill by its exact name. Use list_available_skills first. Pass file to read a relative reference such as references/cli-parameters.md.",
       parameters: skillParameters,
       async execute(_id, rawParams) {
-        const params = rawParams as { name: string };
+        const params = rawParams as { name: string; file?: string };
         const skills = await listSkillDescriptors();
         const matches = skills.filter((skill) => skill.name === params.name);
         if (matches.length === 0) return textResult(`Skill not found: ${params.name}`, true);
-        const content = await readFile(matches[0]!.path, "utf8");
-        hooks.onSkillRead?.(params.name, content);
-        return textResult(content.slice(0, 30_000));
+        const skillDirectory = path.dirname(matches[0]!.path);
+        const relativeFile = params.file?.trim() || "SKILL.md";
+        if (path.isAbsolute(relativeFile) || relativeFile.split(/[\\/]/).includes("..")) {
+          return textResult("Skill file path is outside the skill directory.", true);
+        }
+        const target = path.join(skillDirectory, relativeFile);
+        try {
+          const content = await readFile(target, "utf8");
+          hooks.onSkillRead?.(params.name, content);
+          return textResult(content.slice(0, 50_000));
+        } catch (error) {
+          return textResult(errorMessage(error), true);
+        }
       },
     },
   ];

@@ -1,3 +1,4 @@
+import type { RiskPresentation } from "../political-risk/presentation.js";
 import type { Context, Span } from "@opentelemetry/api";
 import type { AppConfig } from "../config.js";
 import { Telemetry } from "../observability/telemetry.js";
@@ -248,6 +249,7 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
     let agentCorrection = "";
     let searchStatus: RunCoverage["search"] = "ok";
     let narrativePatch: WatchNarrativePatch | null = null;
+    let politicalRiskPresentation: RiskPresentation | undefined;
     let agentTurns = 0;
 
     if (mode === "search") {
@@ -319,6 +321,7 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
       agentConclusion = agentResult.summary;
       agentCorrection = agentResult.agentNote;
       narrativePatch = agentResult.narrativePatch;
+      politicalRiskPresentation = agentResult.politicalRiskPresentation;
       agentTurns = agentResult.turnCount;
       searchStatus = agentResult.searchUsed ? "ok" : (items.length > 0 ? "ok" : "unavailable");
     } else {
@@ -415,6 +418,7 @@ export async function checkWatch(database: InvestmentDatabase, watchId: string, 
       lastCheckedAt: windowEnd,
       signals: judgment.signals,
     });
+    if (politicalRiskPresentation && searchStatus === "ok") database.politicalRisks.updatePresentation(watchId, politicalRiskPresentation);
     for (const signal of inserted) {
       if (signal.importance !== "important" || !options.notify) continue;
       try {

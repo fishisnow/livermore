@@ -58,8 +58,8 @@ describe("Cursor native Pi provider", () => {
       const spans = exporter.getFinishedSpans();
       expect(spans.filter((span) => span.name === "gen_ai.chat")).toHaveLength(2);
       expect(spans.find((span) => span.name === "tool.portfolio")?.attributes["input.value"]).toContain("600519");
-      expect(spans.find((span) => span.name === "gen_ai.chat")?.attributes["input.value"]).toContain("research only");
-      expect(spans.find((span) => span.name === "gen_ai.chat")?.attributes["input.value"]).toContain('"parameters"');
+      expect(spans.find((span) => span.name === "gen_ai.chat")?.attributes["llm.input_messages.0.message.content"]).toContain("research only");
+      expect(spans.find((span) => span.name === "gen_ai.chat")?.attributes["llm.tools.0.tool.json_schema"]).toContain('"parameters"');
     } finally { observation.unsubscribe(); await telemetry.shutdown(); }
   });
 

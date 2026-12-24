@@ -378,16 +378,17 @@ describe("portfolio risk policy", () => {
 
     expect(prompt).toContain("复权后单位成本");
     expect(prompt).toContain("\"costBasisAdjusted\": true");
-    expect(prompt).toContain("买入、持有或卖出");
-    expect(prompt).toContain("## 持仓说明");
+    expect(prompt).not.toContain("买入、持有或卖出");
+    expect(prompt).not.toContain("## 持仓说明");
     expect(prompt).not.toContain("逐只完整分析");
     expect(portfolioRiskInstructions).toContain("## 简明总结");
     expect(portfolioRiskInstructions).toContain("## 持仓说明");
     expect(portfolioRiskInstructions).not.toContain("飞书");
     expect(prompt).not.toContain("飞书");
     expect(prompt).toContain("不得再询问或推测成本价是否复权");
-    expect(prompt).toContain("港股不适用“主力净流入”指标");
-    expect(prompt).toContain("query_futu_news");
+    expect(portfolioRiskInstructions).toContain("港股不适用“主力净流入”指标");
+    expect(portfolioRiskInstructions).toContain("query_futu_news");
+    expect(portfolioRiskInstructions).toContain("query_hk_southbound_flow");
   });
 
   it("keeps the portfolio document free of a Feishu-only section", () => {

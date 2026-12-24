@@ -1,3 +1,5 @@
+import { createMcpAgentTools } from "../mcp/agent-tools.js";
+import { createPoliticalRiskTools, politicalRiskInstructions } from "../political-risk/tools.js";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -131,7 +133,7 @@ export async function runBriefing(options: RunBriefingOptions): Promise<RunBrief
           localNow: `${localDate} ${localTime.slice(0, 2)}:${localTime.slice(2)}`,
           timezone: options.config.timezone,
           sources,
-        }), telemetry, agentContext));
+        }), telemetry, agentContext, database));
 
       const reportPath = await telemetry.withSpan("report.persist", {
         "openinference.span.kind": "TOOL",
@@ -262,8 +264,18 @@ async function generateReport(
   prompt: string,
   telemetry: Telemetry,
   parentContext: Context,
+  database: InvestmentDatabase,
 ): Promise<{ content: string; usage: RunUsage }> {
-  const agent = await (options.createAgent ?? createInvestmentAgent)(options.config);
+  const polymarketServers = database.listMcpServers().filter(server =>
+    server.endpoint.replace(/\/$/, "") === "https://mcp.polymarket.com/mcp");
+  const agent = options.createAgent ? await options.createAgent(options.config) : await createInvestmentAgent(options.config,
+    options.replayPath ? {} : {
+      tools: [
+        ...createPoliticalRiskTools(database, "briefing"),
+        ...createMcpAgentTools(polymarketServers, { database, config: options.config }),
+      ],
+      systemPromptAppend: politicalRiskInstructions,
+    });
   let content = "";
   const observation = observeAgent(agent, telemetry, parentContext);
   agent.subscribe((event) => {

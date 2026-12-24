@@ -1,3 +1,4 @@
+import { loadPoliticalRisks } from "./political-risk.js";
 import { disposeTrendChart, renderTrendChart, resizeTrendChart, trendActivity } from "./trend-chart.js";
 import { bindIntradaySparkHover, renderIntradaySpark } from "./intraday-spark.js";
 import { bindRadar, openRadar, prefetchRadar, setRadarPhoenixUrl } from "./radar.js";
@@ -120,11 +121,12 @@ document.querySelector(".conversation").addEventListener("pointerdown", () => {
 document.querySelector("#native-settings").addEventListener("click", () => nativeBridge?.postMessage({ type: "settings" }));
 const views = {
   chat: ["研究对话", "与你的本地投资 Agent 一起研究"],
-  portfolio: ["我的持仓", "持仓维护 · 风险监测 · 操作建议"],
+  portfolio: ["我的持仓", "持仓维护 · 风险监测 · 投研跟踪"],
   indices: ["指数大盘", ""],
   tasks: ["定时任务", "选择任务后，只显示该任务的运行记录"],
   charts: ["图表", "行情宽度与情绪指标"],
   capabilities: ["研究能力", "已安装的 Skills、MCP 与数据连接"],
+  "political-risk": ["政治风险预警", "政治事件与预测市场"],
   radar: ["雷达", "确认后才跟踪。没有变化就不打扰。"],
 };
 const chartState = { fearGreed: null, fearGreedRange: 366, equityBond: null, equityIndex: "881001.WI", equityPe: "fed", equityRange: 366 * 5, nationalTeam: null, nationalRange: 21, riseFall: null, industryPanorama: null, expandedChart: null };
@@ -189,6 +191,7 @@ async function setView(view, { refresh = false } = {}) {
   else if (view === "capabilities") await loadCapabilities(refresh);
   else if (view === "charts") await loadCharts();
   else if (view === "radar") await openRadar();
+  else if (view === "political-risk") await loadPoliticalRisks();
   if (view !== "charts" && chartState.expandedChart) {
     chartState.expandedChart = null;
     const backdrop = document.querySelector("#chart-expand-backdrop");
@@ -321,6 +324,7 @@ function endChartDrag(event) {
   resolveChartLayout(panel.id);
   enforceMinimumChartGaps(panel.id);
   clampAllChartPanelsInBounds({ snap: false });
+  enforceMinimumChartGaps(panel.id);
 }
 
 document.querySelector("#chart-grid").addEventListener("pointerdown", startChartDrag);
@@ -330,7 +334,10 @@ let chartBoundsFrame = 0;
 window.addEventListener("resize", () => {
   if (state.view !== "charts") return;
   cancelAnimationFrame(chartBoundsFrame);
-  chartBoundsFrame = requestAnimationFrame(() => clampAllChartPanelsInBounds());
+  chartBoundsFrame = requestAnimationFrame(() => {
+    if (state.view !== "charts") return;
+    repairChartLayout();
+  });
 });
 document.querySelector("#chart-grid").addEventListener("pointermove", (event) => {
   if (chartResize) return;
@@ -364,7 +371,7 @@ nativeBridge?.postMessage({ type: "notification-status" });
 document.addEventListener("keydown", (event) => {
   if (event.metaKey && !event.altKey && !event.shiftKey) {
     if (event.key.toLowerCase() === "n") { event.preventDefault(); newConversation(); }
-    const view = ["chat", "portfolio", "tasks", "capabilities", "radar"][Number(event.key) - 1];
+    const view = ["chat", "portfolio", "tasks", "capabilities", "radar", "political-risk"][Number(event.key) - 1];
     if (view) { event.preventDefault(); setView(view); }
   }
   if (event.key === "Escape" && historyMenuId) { event.preventDefault(); closeHistoryMenu(); return; }
@@ -599,6 +606,7 @@ let chartResize = null;
 let chartResizeFrame = 0;
 let chartDrag = null;
 let chartDragResolveFrame = 0;
+let chartLoadSeq = 0;
 
 function readChartSizes() {
   try { return JSON.parse(localStorage.getItem("livermore.chartSizes") || "{}"); }
@@ -630,11 +638,30 @@ function snapChartCoord(value) {
 
 function chartGridMaxWidth() {
   const grid = document.querySelector("#chart-grid");
-  return Math.max(320, grid?.clientWidth ?? 0);
+  const width = grid?.clientWidth ?? 0;
+  return width > 0 ? width : 320;
+}
+
+function chartPanelLayoutWidth(panel) {
+  return panel.offsetWidth || Number.parseInt(panel.style.width, 10) || CHART_PANEL_DEFAULT.width;
+}
+
+function chartPanelLayoutHeight(panel) {
+  return panel.offsetHeight || Number.parseInt(panel.style.height, 10) || CHART_PANEL_DEFAULT.height;
+}
+
+function chartCanvasReady() {
+  if (state.view !== "charts" || chartState.expandedChart) return false;
+  const page = document.querySelector(".charts-page");
+  const grid = document.querySelector("#chart-grid");
+  if (!page || !grid || grid.clientWidth <= 0) return false;
+  if (getComputedStyle(page).display === "none") return false;
+  const panel = grid.querySelector(".chart-panel:not(.expanded)");
+  return Boolean(panel && chartPanelLayoutWidth(panel) >= 320);
 }
 
 function clampChartPanelPosition(panel, x, y, options = {}) {
-  const width = panel.offsetWidth;
+  const width = chartPanelLayoutWidth(panel);
   const maxX = Math.max(0, chartGridMaxWidth() - width);
   const boundedX = Math.min(maxX, Math.max(0, x));
   const boundedY = Math.max(0, y);
@@ -647,12 +674,12 @@ function clampChartPanelPosition(panel, x, y, options = {}) {
 function syncChartPanelRect(rect) {
   rect.x = Number.parseInt(rect.el.style.left, 10) || 0;
   rect.y = Number.parseInt(rect.el.style.top, 10) || 0;
-  rect.w = rect.el.offsetWidth;
-  rect.h = rect.el.offsetHeight;
+  rect.w = chartPanelLayoutWidth(rect.el);
+  rect.h = chartPanelLayoutHeight(rect.el);
 }
 
 function clampAllChartPanelsInBounds(options = {}) {
-  if (chartState.expandedChart) return;
+  if (!chartCanvasReady()) return;
   for (const rect of collectChartPanelRects()) {
     syncChartPanelRect(rect);
     const clamped = clampChartPanelPosition(rect.el, rect.x, rect.y, options);
@@ -664,13 +691,31 @@ function clampAllChartPanelsInBounds(options = {}) {
   updateChartGridMinHeight();
 }
 
+function chartLayoutHasOverlap() {
+  const rects = collectChartPanelRects();
+  for (let i = 0; i < rects.length; i += 1) {
+    for (let j = i + 1; j < rects.length; j += 1) {
+      if (chartRectsOverlap(rects[i], rects[j])) return true;
+    }
+  }
+  return false;
+}
+
+function repairChartLayout() {
+  if (!chartCanvasReady() || chartDrag || chartResize) return;
+  enforceMinimumChartGaps();
+  clampAllChartPanelsInBounds({ snap: false });
+  enforceMinimumChartGaps();
+  if (chartLayoutHasOverlap()) compactChartPanels(true);
+}
+
 function updateChartGridMinHeight() {
   const grid = document.querySelector("#chart-grid");
   if (!grid) return;
   let maxBottom = 560;
   grid.querySelectorAll(".chart-panel:not(.expanded)").forEach((panel) => {
     const top = Number.parseInt(panel.style.top, 10) || 0;
-    maxBottom = Math.max(maxBottom, top + panel.offsetHeight + CHART_GRID_SNAP);
+    maxBottom = Math.max(maxBottom, top + chartPanelLayoutHeight(panel) + CHART_GRID_SNAP);
   });
   grid.style.minHeight = `${maxBottom}px`;
 }
@@ -683,8 +728,8 @@ function collectChartPanelRects() {
     el: panel,
     x: Number.parseInt(panel.style.left, 10) || 0,
     y: Number.parseInt(panel.style.top, 10) || 0,
-    w: panel.offsetWidth,
-    h: panel.offsetHeight,
+    w: chartPanelLayoutWidth(panel),
+    h: chartPanelLayoutHeight(panel),
   }));
 }
 
@@ -698,6 +743,9 @@ function chartRectsOverlap(a, b) {
 
 function pushAwayFromAnchor(anchor, victim) {
   const gap = CHART_PANEL_GAP;
+  const obstacles = collectChartPanelRects().filter((rect) => rect.id !== victim.id);
+  obstacles.forEach(syncChartPanelRect);
+  const maxBottom = Math.max(anchor.y + anchor.h, ...obstacles.map((rect) => rect.y + rect.h));
   const moves = [
     { x: anchor.x + anchor.w + gap, y: victim.y },
     { x: anchor.x - victim.w - gap, y: victim.y },
@@ -705,20 +753,22 @@ function pushAwayFromAnchor(anchor, victim) {
     { x: victim.x, y: Math.max(0, anchor.y - victim.h - gap) },
     { x: anchor.x + anchor.w + gap, y: anchor.y + anchor.h + gap },
     { x: Math.max(0, anchor.x - victim.w - gap), y: anchor.y + anchor.h + gap },
+    { x: 0, y: maxBottom + gap },
+    { x: victim.x, y: maxBottom + gap },
   ];
   let best = null;
   let bestScore = Infinity;
   for (const move of moves) {
     const clamped = clampChartPanelPosition(victim.el, move.x, move.y);
     const probe = { ...victim, x: clamped.x, y: clamped.y };
-    if (chartRectsOverlap(anchor, probe)) continue;
+    if (obstacles.some((other) => chartRectsOverlap(other, probe))) continue;
     const score = Math.abs(clamped.x - victim.x) + Math.abs(clamped.y - victim.y);
     if (score < bestScore) {
       bestScore = score;
       best = clamped;
     }
   }
-  return best;
+  return best ?? clampChartPanelPosition(victim.el, 0, maxBottom + gap);
 }
 
 function applyChartPanelRect(rect) {
@@ -727,6 +777,7 @@ function applyChartPanelRect(rect) {
 }
 
 function saveAllChartPositions() {
+  if (!chartCanvasReady()) return;
   const positions = readChartPositions();
   for (const rect of collectChartPanelRects()) {
     positions[rect.id] = { x: rect.x, y: rect.y };
@@ -735,7 +786,7 @@ function saveAllChartPositions() {
 }
 
 function enforceMinimumChartGaps(pinnedId = null) {
-  if (chartState.expandedChart || chartDrag) return;
+  if (!chartCanvasReady() || chartDrag) return;
   for (let iteration = 0; iteration < 32; iteration += 1) {
     const rects = collectChartPanelRects();
     let fixed = false;
@@ -822,6 +873,7 @@ function resolveChartLayout(anchorId) {
 
 function compactChartPanels(force = false) {
   if (!force && (chartState.expandedChart || chartDrag || chartResize)) return;
+  if (!chartCanvasReady()) return;
   const grid = document.querySelector("#chart-grid");
   if (!grid) return;
   const order = new Map(CHART_PANEL_ORDER.map((id, index) => [id, index]));
@@ -847,7 +899,6 @@ function compactChartPanels(force = false) {
     x = rect.x + rect.w + CHART_PANEL_GAP;
     rowHeight = Math.max(rowHeight, rect.h);
   }
-  enforceMinimumChartGaps();
   clampAllChartPanelsInBounds({ snap: false });
 }
 
@@ -968,6 +1019,7 @@ function endChartResize() {
   layoutResizedChart(panel);
   resolveChartLayout(panel.id);
   clampAllChartPanelsInBounds();
+  enforceMinimumChartGaps(panel.id);
 }
 
 function layoutResizedChart(panel) {
@@ -988,11 +1040,13 @@ function mountChartPanel(html) {
 }
 
 async function loadCharts() {
+  const seq = ++chartLoadSeq;
   const grid = document.querySelector("#chart-grid");
   grid.innerHTML = `${chartPanelBox("rise-fall-panel", `<p class="chart-empty">正在读取大A涨跌家数…</p>`)}${chartPanelBox("fear-greed-panel", `<p class="chart-empty">正在读取韭圈恐贪指数…</p>`)}${chartPanelBox("equity-bond-panel", `<p class="chart-empty">正在读取股债性价比…</p>`)}${chartPanelBox("national-team-panel", `<p class="chart-empty">正在汇总国家队宽基 ETF 净买卖…</p>`)}${chartPanelBox("industry-panorama-panel", `<p class="chart-empty">正在读取行业全景…</p>`)}`;
+  repairChartLayout();
   await Promise.all([loadRiseFallChart(), loadFearGreedChart(), loadEquityBondChart(), loadNationalTeamChart(), loadIndustryPanoramaChart()]);
-  enforceMinimumChartGaps();
-  clampAllChartPanelsInBounds({ snap: false });
+  if (seq !== chartLoadSeq || state.view !== "charts") return;
+  repairChartLayout();
 }
 
 async function loadFearGreedChart() {
@@ -1885,8 +1939,10 @@ async function openTaskConfig(task) {
     document.querySelector("#task-timezone").value = value.timezone;
     document.querySelector("#task-prompt").value = value.prompt;
     document.querySelector("#task-config-error").textContent = value.schedulerEnabled ? "" : "全局调度已停用。需在 .env 中启用 TASK_SCHEDULER_ENABLED 后重启服务。";
-    document.querySelector("#task-prompt-help").textContent = value.custom ? "独立研究 Agent 可调用已安装的只读 Skills 和工具。支持 {{localNow}}、{{timezone}}、{{nowIso}}、{{mode}}；默认不启用定时，可先手动运行验证。" : task === "portfolio-risk-check"
-      ? "编辑巡检任务指令。运行时会注入时间、真实持仓和数据口径；工具权限与确定性风险复核仍保持生效。"
+    document.querySelector("#task-prompt-help").textContent = task === "custom-21785cf3-2890-4617-8797-452ff087cf23"
+      ? "可随时试运行，自动提供标的、日线和上期报告。保留模板中的登记表可自动计分，同一基准日同版本只记一次。"
+      : value.custom ? "独立研究 Agent 可调用已安装的只读 Skills 和工具。支持 {{localNow}}、{{timezone}}、{{nowIso}}、{{mode}}；默认不启用定时，可先手动运行验证。" : task === "portfolio-risk-check"
+      ? "系统先检查行情与风险线，再由模型解释风险和资讯。方向判断请查看持仓投研跟踪。"
       : "运行时变量：{{sources}} 来源（必须保留）、{{localNow}} 本地时间、{{timezone}} 时区、{{nowIso}} UTC 时间、{{mode}} 模式。";
     document.querySelector("#task-times-label").textContent = value.modes.length > 1 ? "运行时间与模式" : "运行时间";
     document.querySelector("#task-weekdays").innerHTML = ["一", "二", "三", "四", "五", "六", "日"].map((day, index) => `<label><input type="checkbox" value="${index + 1}" ${value.weekdays.includes(index + 1) ? "checked" : ""}><span>${day}</span></label>`).join("");
@@ -2281,7 +2337,7 @@ async function openTrend(symbol, name, ktype = "1d", source = "portfolio") {
     activityButton.textContent = activity?.label ?? (turnoverOnly ? "暂无成交额" : "暂无成交量");
     activityButton.disabled = !activity;
     document.querySelector("#trend-status").textContent = result.intraday
-      ? `分时 · ${result.dates.length} 个点`
+      ? ""
       : trendLabels(result).join(" · ");
     paintTrendChart();
   } catch (error) {
@@ -3671,6 +3727,9 @@ function toolLabel(name) {
     query_a_share_main_fund_flow: "正在查询东方财富主力资金",
     query_futu_market: "正在查询 Futu 行情",
     query_futu_news: "正在查询 Futu 资讯",
+    query_hk_southbound_flow: "正在查询港股南向资金",
+    run_futu_cli: "正在查询富途 CLI",
+    fetch_futu_skill_content: "正在读取富途资讯",
     list_available_skills: "正在检查已安装 Skills",
     read_skill: "正在加载研究 Skill",
     save_research_report: "正在保存研究报告",

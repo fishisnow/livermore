@@ -1,3 +1,5 @@
+import { createMcpAgentTools } from "../mcp/agent-tools.js";
+import { createPoliticalRiskTools, politicalRiskInstructions } from "../political-risk/tools.js";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -5,7 +7,7 @@ import type { Context } from "@opentelemetry/api";
 import { createInvestmentAgent } from "../agent/create-investment-agent.js";
 import type { AppConfig } from "../config.js";
 import { portfolioAtrStop } from "../market/atr.js";
-import type { FutuMarketResult } from "../market/futu-client.js";
+import { queryFutuMarket, type FutuMarketResult } from "../market/futu-client.js";
 import {
   queryEastmoneyMainFundFlow,
   type EastmoneyFundFlowResult,
@@ -50,12 +52,15 @@ export interface PortfolioRiskOptions {
   database?: InvestmentDatabase;
   telemetry?: Telemetry;
   reportDirectory?: string;
+  explainRisk?: typeof runPortfolioAgent;
+  queryMarket?: typeof queryFutuMarket;
   runAgent?: (input: PortfolioAgentInput) => Promise<PortfolioAgentResult>;
   /** 巡检自己查询 A 股主力净流入。测试可替换，避免访问东方财富。 */
   queryMainFundFlow?: (symbols: string[]) => Promise<EastmoneyFundFlowResult>;
 }
 
 export interface PortfolioAgentInput {
+  snapshot?: unknown;
   taskPrompt?: string;
   config: AppConfig;
   database: InvestmentDatabase;
@@ -88,6 +93,7 @@ interface AssessedPosition {
   macd?: number;
   severity: Severity;
   signals: string[];
+  quoteDay?: string;
   rawData: unknown;
   checkId: string;
   shouldAlert: boolean;
@@ -128,7 +134,7 @@ export async function runPortfolioRiskCheck(options: PortfolioRiskOptions): Prom
       "livermore.run.id": runId,
       "livermore.task": "portfolio-risk-check",
       "livermore.task.config_revision": settings.revision,
-    }, async (rootSpan) => {
+    }, async (rootSpan, rootContext) => {
       const spanContext = rootSpan.spanContext();
       const traceId = spanContext.traceId !== "00000000000000000000000000000000"
         ? spanContext.traceId
@@ -137,51 +143,18 @@ export async function runPortfolioRiskCheck(options: PortfolioRiskOptions): Prom
 
       const positions = database.listPositions();
       rootSpan.setAttribute("livermore.portfolio.position_count", positions.length);
-      const agentResult = positions.length === 0
-        ? {
-          analysis: "当前没有持仓，本轮未调用行情 Skill 或模型。",
-          futuResults: [],
-          fundFlowResults: [],
-          usage: zeroUsage(options.config.modelCostCurrency),
-          skillReadCount: 0,
-          futuQueryCount: 0,
-          newsQueryCount: 0,
-          fundFlowQueryCount: 0,
-        }
-        : await telemetry.withSpan("agent.run", {
-          "openinference.span.kind": "AGENT",
-          "livermore.task": "portfolio-risk-check",
-          "livermore.portfolio.position_count": positions.length,
-        }, async (span, parentContext) => {
-          const result = await (options.runAgent ?? runPortfolioAgent)({
-            config: options.config,
-            database,
-            telemetry,
-            parentContext,
-            positions,
-            localDate,
-            localTime,
-            taskPrompt: settings.prompt,
-          });
-          span.setAttributes({
-            "livermore.skill.read_count": result.skillReadCount,
-            "livermore.futu.query_count": result.futuQueryCount,
-            "livermore.futu.news_query_count": result.newsQueryCount,
-            "livermore.eastmoney.fund_flow_query_count": result.fundFlowQueryCount,
-            "gen_ai.usage.input_tokens": result.usage.inputTokens,
-            "gen_ai.usage.output_tokens": result.usage.outputTokens,
-            ...(result.usage.costCurrency === "USD"
-              ? { "gen_ai.usage.cost": result.usage.cost }
-              : {}),
-            "livermore.cost.amount": result.usage.cost,
-            "livermore.cost.currency": result.usage.costCurrency,
-            ...(telemetry.captureContent ? {
-              "output.value": truncateTraceContent(result.analysis),
-              "output.mime_type": "text/plain",
-            } : {}),
-          });
-          return result;
-        });
+      const agentInput = {
+        config: options.config, database, telemetry, parentContext: rootContext,
+        positions, localDate, localTime, taskPrompt: settings.prompt,
+      };
+      const agentResult: PortfolioAgentResult = positions.length && options.runAgent
+        ? await options.runAgent(agentInput)
+        : {
+          analysis: positions.length ? "" : "当前没有持仓，本轮未调用行情 Skill 或模型。",
+          futuResults: await collectQuotes(options.config, positions.map(p => p.symbol), options.queryMarket),
+          fundFlowResults: [], usage: zeroUsage(options.config.modelCostCurrency),
+          skillReadCount: 0, futuQueryCount: 0, newsQueryCount: 0, fundFlowQueryCount: 0,
+        };
       const rawFutuRowCount = agentResult.futuResults
         .reduce((count, result) => count + result.rows.length, 0);
       const inspectedFundFlow = await inspectMainlandFundFlow(positions, options.queryMainFundFlow ?? queryEastmoneyMainFundFlow);
@@ -217,6 +190,9 @@ export async function runPortfolioRiskCheck(options: PortfolioRiskOptions): Prom
           "livermore.position.symbol": position.symbol,
         }, async (span) => {
           const value = assessPosition(position, marketQuotes);
+          const quoteDay = findNormalizedQuote(marketQuotes, position.symbol)?.evidence
+            .find(e => e.source === "futuapi")?.row.asOf;
+          if (typeof quoteDay === "string") value.quoteDay = quoteDay.slice(0, 10);
           const atrStop = atrStopForAssessment(value, atrStopMultiplier);
           if (atrStop) database.updatePositionAtrStop(position.id, atrStop.atr, atrStop.atrStopLoss);
           span.setAttributes({
@@ -242,53 +218,20 @@ export async function runPortfolioRiskCheck(options: PortfolioRiskOptions): Prom
           });
           return {
             ...value,
-            position: atrStop ? { ...position, atr: atrStop.atr, atrStopLoss: atrStop.atrStopLoss } : position,
+            position: { ...position, atr: atrStop?.atr ?? null, atrStopLoss: atrStop?.atrStopLoss ?? null },
             checkId: saved.id,
             shouldAlert: shouldSendAlert(value.severity, saved.previousSeverity, saved.lastAlertedAt, now),
           };
         }));
       }
 
-      const report = buildReport(
-        localDate,
-        localTime,
-        assessed,
-        agentResult.analysis,
-        fundFlowUnavailable,
-      );
-      const reportPath = await persistReport(
-        runId,
-        localDate,
-        localTime,
-        report,
-        database,
-        options.reportDirectory ?? reportsDirectory,
-      );
       const warningCount = assessed.filter((item) => item.severity === "warning").length;
       const criticalCount = assessed.filter((item) => item.severity === "critical").length;
       const alerts = assessed.filter((item) => item.shouldAlert);
-      const priceAlerts = collectPriceAlerts(assessed, now);
-
-      if (positions.length > 0) {
-        await telemetry.withSpan("portfolio.summary_delivery", {
-          "openinference.span.kind": "TOOL",
-          "livermore.portfolio.position_count": positions.length,
-          "livermore.portfolio.critical_count": criticalCount,
-          "livermore.portfolio.warning_count": warningCount,
-        }, async () => {
-          await messageCenter.publish({
-            runId,
-            severity: criticalCount > 0 ? "critical" : warningCount > 0 ? "warning" : "info",
-            title: `Livermore 持仓巡检：严重 ${criticalCount} 项 / 警告 ${warningCount} 项`,
-            body: buildAlertBody(
-              assessed,
-              now,
-              options.config.timezone,
-              agentResult.analysis,
-            ),
-          });
-        });
-      }
+      // 历史行情可复盘，但不能触发或重新布防实时价格预警。
+      const priceAlerts = collectPriceAlerts(assessed.filter(item =>
+        options.runAgent || item.quoteDay === localDate), now);
+      let degraded = false;
 
       if (priceAlerts.lines.length > 0) {
         await telemetry.withSpan("portfolio.price_alert", {
@@ -318,6 +261,69 @@ export async function runPortfolioRiskCheck(options: PortfolioRiskOptions): Prom
         database.setPriceAlertFired(update.positionId, update.side, update.firedAt);
       }
 
+      if (positions.length && !options.runAgent) {
+        try {
+          const snapshot = assessed.map(item => {
+            const { position, currentPrice, mainNetInflow } = item;
+            const value = currentPrice == null ? null : currentPrice * position.quantity;
+            const cost = position.costBasis * position.quantity;
+            return {
+              symbol: position.symbol, name: item.name, quoteDay: item.quoteDay,
+              currentPrice, rsi: item.rsi, macd: item.macd, pnlPct: item.pnlPct, dayChangePct: item.dayChangePct,
+              severity: item.severity, signals: item.signals,
+              previousPriced: database.previousPricedRisk(position.id, now.toISOString()),
+              marketValue: value, cost, unrealizedPnl: value == null ? null : value - cost,
+              mainNetInflowWan: mainNetInflow == null ? null : mainNetInflow / 10_000,
+              atrAmount: position.atr == null ? null : position.atr * position.quantity,
+              atrPct: currentPrice && position.atr != null ? 100 * position.atr / currentPrice : null,
+            };
+          });
+          const result = await telemetry.withSpan("agent.run", { "openinference.span.kind": "AGENT" },
+            (_, parentContext) => (options.explainRisk ?? runPortfolioAgent)({ ...agentInput, parentContext, snapshot }));
+          agentResult.analysis = result.analysis;
+          agentResult.usage = result.usage;
+        } catch (error) {
+          console.warn("风险解读不可用，保留规则复核", error);
+          degraded = true;
+          agentResult.analysis = fallbackRiskSummary(assessed);
+        }
+      }
+      const report = buildReport(
+        localDate,
+        localTime,
+        assessed,
+        agentResult.analysis,
+        fundFlowUnavailable,
+      );
+      const reportPath = await persistReport(
+        runId,
+        localDate,
+        localTime,
+        report,
+        database,
+        options.reportDirectory ?? reportsDirectory,
+      );
+      if (positions.length > 0) {
+        await telemetry.withSpan("portfolio.summary_delivery", {
+          "openinference.span.kind": "TOOL",
+          "livermore.portfolio.position_count": positions.length,
+          "livermore.portfolio.critical_count": criticalCount,
+          "livermore.portfolio.warning_count": warningCount,
+        }, async () => {
+          await messageCenter.publish({
+            runId,
+            severity: criticalCount > 0 ? "critical" : warningCount > 0 ? "warning" : "info",
+            title: `Livermore 持仓巡检：严重 ${criticalCount} 项 / 警告 ${warningCount} 项`,
+            body: buildAlertBody(
+              assessed,
+              now,
+              options.config.timezone,
+              agentResult.analysis,
+            ),
+          });
+        });
+      }
+
       if (alerts.length > 0) {
         await telemetry.withSpan("portfolio.alert", {
           "openinference.span.kind": "TOOL",
@@ -331,7 +337,7 @@ export async function runPortfolioRiskCheck(options: PortfolioRiskOptions): Prom
         runId,
         reportPath,
         sourceCount: positions.length,
-        warningCount: warningCount + criticalCount,
+        warningCount: warningCount + criticalCount + Number(degraded),
         usage: agentResult.usage,
       });
       return {
@@ -370,7 +376,7 @@ function assessPosition(
     return {
       name: position.symbol,
       severity: "warning",
-      signals: ["Agent 已调用 futuapi，但未返回该持仓的行情数据"],
+      signals: ["行情缺失，重试后仍无有效价格"],
       rawData: {
         requestedSymbol: position.symbol,
         normalizedQuotes: quotes.map((item) => item.symbol),
@@ -403,78 +409,47 @@ function assessPosition(
   };
 }
 
-async function runPortfolioAgent(input: PortfolioAgentInput): Promise<PortfolioAgentResult> {
-  const futuResults: FutuMarketResult[] = [];
-  const fundFlowResults: EastmoneyFundFlowResult[] = [];
-  const skillsRead = new Set<string>();
-  let futuQueryCount = 0;
-  let newsQueryCount = 0;
-  let fundFlowQueryCount = 0;
-  const mainlandSymbols = input.positions
-    .map((position) => position.symbol)
-    .filter(isMainlandSecurity);
-  const tools = createRuntimeTools(input.config, input.database, {
-    onSkillRead(name) {
-      if (name === "futuapi") skillsRead.add(name);
-    },
-    onFundFlowResult(_symbols, result) {
-      fundFlowQueryCount += 1;
-      fundFlowResults.push(result as EastmoneyFundFlowResult);
-    },
-    onFutuResult(_symbols, result) {
-      futuQueryCount += 1;
-      futuResults.push(result as FutuMarketResult);
-    },
-    onFutuNewsResult() {
-      newsQueryCount += 1;
-    },
-  }).filter((tool) => [
-    "read_skill",
-    "query_futu_market",
-    "query_futu_news",
-    "query_a_share_main_fund_flow",
-  ].includes(tool.name));
-  if (!tools.some((tool) => tool.name === "read_skill")) {
-    throw new Error("Livermore read_skill tool is unavailable.");
-  }
-  if (!tools.some((tool) => tool.name === "query_futu_market")) {
-    throw new Error("futuapi is not installed or its runtime tool is unavailable.");
-  }
-  if (!tools.some((tool) => tool.name === "query_futu_news")) {
-    throw new Error("futuapi news search is unavailable.");
-  }
-
+async function runPortfolioAgent(input: PortfolioAgentInput) {
+  const tools = createRuntimeTools(input.config, input.database)
+    .filter(tool => ["list_available_skills", "read_skill", "query_futu_news", "query_futu_market",
+      "query_a_share_main_fund_flow", "query_hk_southbound_flow", "run_futu_cli", "fetch_futu_skill_content"].includes(tool.name));
   const agent = await createInvestmentAgent(input.config, {
-    tools,
+    tools: [...tools, ...createMcpAgentTools(input.database.listMcpServers(), { database: input.database, config: input.config }), ...createPoliticalRiskTools(input.database, "portfolio")],
     includeReportTool: false,
-    systemPromptAppend: input.taskPrompt ?? getTaskSettings(input.database, "portfolio-risk-check", input.config.timezone).prompt,
+    systemPromptAppend: (input.taskPrompt ?? getTaskSettings(input.database, "portfolio-risk-check", input.config.timezone).prompt) + "\n\n" + politicalRiskInstructions,
   });
-  const prompt = buildAgentPrompt(input.positions, input.localDate, input.localTime, input.config.timezone);
+  const prompt = buildAgentPrompt(input.positions, input.localDate, input.localTime, input.config.timezone) + "\n系统复核快照：" + JSON.stringify(input.snapshot);
   const observation = observeAgent(agent, input.telemetry, input.parentContext);
+  const timer = setTimeout(() => agent.abort(), 600_000);
   try {
     await agent.prompt(prompt);
   } finally {
+    clearTimeout(timer);
     observation.unsubscribe();
   }
   const analysis = finalAssistantText(agent.state.messages);
   if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
-  if (!skillsRead.has("futuapi")) throw new Error("Portfolio Agent did not read futuapi before analysis.");
-  if (futuQueryCount === 0) throw new Error("Portfolio Agent did not call query_futu_market.");
-  if (newsQueryCount === 0) throw new Error("Portfolio Agent did not call query_futu_news.");
-  if (mainlandSymbols.length > 0 && fundFlowQueryCount === 0) {
-    console.warn("A-share main fund-flow query was skipped; continuing the risk check without this optional field.");
+  if (!analysis.trim()) throw new Error("风险解读为空");
+  return { analysis, usage: observation.usage };
+}
+
+export async function collectQuotes(config: AppConfig, symbols: string[], query = queryFutuMarket) {
+  const rows: FutuMarketResult["rows"] = [];
+  for (let i = 0; i < symbols.length; i += 50) {
+    let pending = symbols.slice(i, i + 50);
+    for (let attempt = 0; attempt < 2 && pending.length; attempt++) {
+      try {
+        const result = await query(config, pending);
+        for (const row of result.rows) {
+          if (!pending.includes(row.requestedSymbol) || !(Number(row.currentPrice) > 0)) continue;
+          rows.push(row);
+          pending = pending.filter(symbol => symbol !== row.requestedSymbol);
+        }
+      } catch (error) { console.warn("行情采集失败", error); }
+    }
+    if (pending.length) console.warn("缺少有效行情", pending);
   }
-  if (!analysis.trim()) throw new Error("Portfolio Agent returned an empty risk analysis.");
-  return {
-    analysis: analysis.trim(),
-    futuResults,
-    fundFlowResults,
-    usage: observation.usage,
-    skillReadCount: skillsRead.size,
-    futuQueryCount,
-    newsQueryCount,
-    fundFlowQueryCount,
-  };
+  return [{ source: "futuapi", rows } satisfies FutuMarketResult];
 }
 
 function finalAssistantText(messages: readonly unknown[]): string {
@@ -498,9 +473,6 @@ export function buildAgentPrompt(
   time: string,
   timezone: string,
 ): string {
-  const mainlandSymbols = positions
-    .map((position) => position.symbol)
-    .filter(isMainlandSecurity);
   return `执行 Livermore 持仓风险巡检。
 
 检查时间：${date} ${time.slice(0, 2)}:${time.slice(2)}
@@ -517,19 +489,7 @@ ${JSON.stringify(positions.map((position) => ({
 
 重要口径：上述 costBasis 均为用户维护的复权后单位成本，可直接与最新价比较；不得再询问或推测成本价是否复权。
 
-必须先读取 futuapi Skill，再通过 query_futu_market 获取全部标的的行情和技术指标。
-取得证券简称后，必须调用 query_futu_news 查询全部持仓的最新新闻、公告或评级，并将最重要的消息写入简明总结。
-${mainlandSymbols.length > 0
-    ? `A 股持仓：${mainlandSymbols.join("、")}。仅针对这些代码调用 query_a_share_main_fund_flow，从东方财富数据中心获取主力净流入及超大单/大单/中单/小单明细。不要调用 query_a_share_main_fund_flow_rank。`
-    : "本次没有 A 股持仓，不得调用东方财富资金流向查询。"}
-港股不适用“主力净流入”指标：不得查询、展示或推断港股主力净流入。
-
-输出要求：
-1. 直接写 Markdown：先“## 简明总结”，再“## 风险优先级”表格，然后“## 持仓说明”。
-2. 总结用 2-4 句话，并包含与持仓直接相关的最新消息。表格列固定为“优先级｜代码｜标的｜操作建议｜核心风险”，按 P0、P1、P2 排序。操作建议只能是买入、持有或卖出。
-3. 持仓说明里每只两句话：为什么是这个建议，以及建议何时失效。
-4. 不要另写研究过程章节，也不要复述行情数字。
-5. 最终输出只基于工具结果，不构成投资建议。`;
+请按本次配置的任务模板分析。`;
 }
 
 async function inspectMainlandFundFlow(
@@ -659,10 +619,12 @@ function buildReport(
   const rows = items.map((item) => [
     item.position.symbol,
     item.name,
+    item.quoteDay ?? "未注明",
     formatNumber(item.position.quantity),
     formatMoney(item.position.costBasis),
     item.currentPrice === undefined ? "—" : formatMoney(item.currentPrice),
     item.position.atrStopLoss == null ? "—" : formatMoney(item.position.atrStopLoss),
+    item.position.atr == null ? "—" : formatMoney(item.position.atr * item.position.quantity),
     item.pnlPct === undefined ? "—" : formatPct(item.pnlPct),
     item.dayChangePct === undefined ? "—" : formatPct(item.dayChangePct),
     item.rsi === undefined ? "—" : item.rsi.toFixed(2),
@@ -683,9 +645,9 @@ ${agentAnalysis}
 
 ## 确定性风险复核
 
-| 股票代码 | 名称 | 持仓数量 | 成本 | 最新价 | ATR止损 | 持仓盈亏 | 当日涨跌 | RSI | MACD | A股主力净流入 | 风险 | 信号 |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
-${rows.length > 0 ? rows.map((row) => `| ${row} |`).join("\n") : "| — | — | — | — | — | — | — | — | — | — | — | 正常 | 当前没有持仓 |"}
+| 股票代码 | 名称 | 行情日 | 持仓数量 | 成本 | 最新价 | ATR止损 | 1 ATR 金额（原币） | 持仓盈亏 | 当日涨跌 | RSI | MACD | A股主力净流入 | 风险 | 信号 |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+${rows.length > 0 ? rows.map((row) => `| ${row} |`).join("\n") : "| — | — | — | — | — | — | — | — | — | — | — | — | — | 正常 | 当前没有持仓 |"}
 
 以上内容仅供研究参考，不构成投资建议。`;
 }
@@ -711,24 +673,20 @@ function fallbackRiskSummary(items: AssessedPosition[]): string {
   const rows = [...items]
     .sort((left, right) => severityRank(right.severity) - severityRank(left.severity))
     .map((item) => [
-      item.severity === "critical" ? "P0" : "P1",
+      item.severity === "critical" ? "P0" : item.severity === "warning" ? "P1" : "P2",
       item.position.symbol,
       item.name,
       item.signals.join("；"),
     ].map(escapeCell).join(" | "));
   return [
     "### 简明总结",
-    "本轮已发现需要优先处理的持仓风险；Agent 未返回可提取的精简资讯摘要，请查看本地完整报告。",
+    "本轮模型解读不可用，以下为系统规则复核结果。",
     "",
     "### 风险优先级",
     "| 优先级 | 代码 | 标的 | 核心风险 |",
     "|---|---|---|---|",
     ...rows.map((row) => `| ${row} |`),
   ].join("\n");
-}
-
-function truncateTraceContent(value: string): string {
-  return value.length <= 100_000 ? value : `${value.slice(0, 100_000)}…[truncated]`;
 }
 
 function localPart(date: Date, timezone: string, kind: "date" | "time"): string {

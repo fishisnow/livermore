@@ -15,6 +15,10 @@ describe("loadConfig", () => {
       futuPythonExecutable: "/usr/bin/python3",
       futuOpenDHost: "127.0.0.1",
       futuOpenDPort: 11111,
+      futuOpenApiAppKey: undefined,
+      futuOpenApiPrivateKey: undefined,
+      futuOpenApiPrivateKeyPath: undefined,
+      futuOpenApiSignAlg: "Ed25519",
       searchMaxResults: 5,
       tracingEnabled: true,
       traceContentEnabled: true,
@@ -49,6 +53,10 @@ describe("loadConfig", () => {
       futuPythonExecutable: "/usr/bin/python3",
       futuOpenDHost: "127.0.0.1",
       futuOpenDPort: 11111,
+      futuOpenApiAppKey: undefined,
+      futuOpenApiPrivateKey: undefined,
+      futuOpenApiPrivateKeyPath: undefined,
+      futuOpenApiSignAlg: "Ed25519",
       searchMaxResults: 5,
       tracingEnabled: true,
       traceContentEnabled: true,
@@ -103,6 +111,19 @@ describe("loadConfig", () => {
       futuOpenDPort: 21111,
     });
     expect(() => loadConfig({ FUTU_OPEND_PORT: "70000" })).toThrow("between 1 and 65535");
+  });
+
+  it("loads Futu OpenAPI credentials and validates the sign algorithm", () => {
+    expect(loadConfig({
+      FUTU_OPENAPI_APP_KEY: "app-key",
+      FUTU_OPENAPI_PRIVATE_KEY_PATH: "/tmp/futu.pem",
+      FUTU_OPENAPI_SIGN_ALG: "RSA-SHA256",
+    })).toMatchObject({
+      futuOpenApiAppKey: "app-key",
+      futuOpenApiPrivateKeyPath: "/tmp/futu.pem",
+      futuOpenApiSignAlg: "RSA-SHA256",
+    });
+    expect(() => loadConfig({ FUTU_OPENAPI_SIGN_ALG: "HS256" })).toThrow("Ed25519 or RSA-SHA256");
   });
 
   it("requires complete Feishu app credentials", () => {

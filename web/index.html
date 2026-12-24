@@ -49,6 +49,7 @@
         <button class="rail-button" data-view-target="indices" type="button" title="指数大盘" aria-label="指数大盘"><svg class="icon"><use href="#i-indices"/></svg></button>
         <button class="rail-button" data-view-target="portfolio" type="button" title="我的持仓"><svg class="icon"><use href="#i-chart"/></svg><span class="rail-count" id="nav-position-count"></span></button>
         <button class="rail-button" data-view-target="radar" type="button" title="雷达" aria-label="雷达"><svg class="icon"><use href="#i-radar"/></svg><span class="rail-count" id="nav-watch-count"></span></button>
+        <button class="rail-button" data-view-target="political-risk" type="button" title="政治风险预警" aria-label="政治风险预警"><svg class="icon"><path d="M12 3 3 20h18L12 3Zm0 6v5m0 3h.01"/></svg></button>
         <button class="rail-button" data-view-target="tasks" type="button" title="定时任务"><svg class="icon"><use href="#i-tasks"/></svg><span class="rail-count" id="nav-task-count"></span></button>
         <button class="rail-button" data-view-target="charts" type="button" title="图表"><svg class="icon"><use href="#i-panels"/></svg></button>
         <button class="rail-button" data-view-target="capabilities" type="button" title="研究能力"><svg class="icon"><use href="#i-grid"/></svg></button>
@@ -173,6 +174,34 @@
         </button>
         <div class="chart-expand-backdrop" id="chart-expand-backdrop" hidden></div>
         <div class="chart-grid" id="chart-grid"></div>
+      </section>
+      <section class="political-risk-page" aria-label="政治风险预警">
+        <div class="political-risk-wrap">
+          <header class="political-risk-header">
+            <div><h1>政治风险预警</h1><p>跟踪政策进程、预测市场隐含概率与投资风险。</p></div>
+            <button type="button" class="secondary-action" id="political-risk-new">＋ 新建风险</button>
+          </header>
+          <form id="political-risk-form" class="political-risk-form" hidden>
+            <h2>新建风险</h2>
+            <label>政治风险事件<textarea name="event" rows="3" required maxlength="2000" placeholder="例如：美国 MATCH 法案可能通过"></textarea></label>
+            <p class="political-risk-note">输入你关注的事件，Agent 将查证最新进展、匹配 Polymarket、研判影响并开始跟踪。</p>
+            <p id="political-risk-create-status" class="political-risk-note" role="status"></p>
+            <div class="political-risk-actions"><button class="secondary-action" type="submit">创建并跟踪</button><button class="secondary-action" type="button" id="political-risk-cancel">取消</button></div>
+          </form>
+          <p id="political-risk-status" role="status"></p>
+          <div class="political-risk-layout">
+              <aside class="political-risk-sidebar" aria-label="风险列表">
+                <div class="political-risk-list-head">
+                  <strong>风险事件</strong>
+                  <select id="political-risk-filter" aria-label="筛选风险">
+                    <option value="active">未结束</option><option value="all">全部</option><option value="ended">已结束</option>
+                  </select>
+                </div>
+                <div id="political-risk-list"></div>
+              </aside>
+              <section id="political-risk-detail" class="political-risk-detail" aria-label="风险详情"></section>
+            </div>
+        </div>
       </section>
       <section class="radar-page" id="radar-page" aria-label="雷达"><div class="radar-wrap" id="radar-root"></div></section>
     </main>

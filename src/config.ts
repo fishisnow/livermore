@@ -17,6 +17,10 @@ export interface AppConfig {
   futuPythonExecutable: string;
   futuOpenDHost: string;
   futuOpenDPort: number;
+  futuOpenApiAppKey: string | undefined;
+  futuOpenApiPrivateKey: string | undefined;
+  futuOpenApiPrivateKeyPath: string | undefined;
+  futuOpenApiSignAlg: "Ed25519" | "RSA-SHA256";
   searchMaxResults: number;
   tracingEnabled: boolean;
   traceContentEnabled: boolean;
@@ -69,6 +73,7 @@ export function loadConfig(env?: NodeJS.ProcessEnv): AppConfig {
   if (!Number.isInteger(futuOpenDPort) || futuOpenDPort < 1 || futuOpenDPort > 65535) {
     throw new Error("FUTU_OPEND_PORT must be an integer between 1 and 65535.");
   }
+  const futuOpenApiSignAlg = parseFutuOpenApiSignAlg(source.FUTU_OPENAPI_SIGN_ALG);
   const tavilyApiKeys = parseTavilyKeysFromEnv(source);
   const watchAgentMaxTurns = Number.parseInt(source.WATCH_AGENT_MAX_TURNS?.trim() || "32", 10);
   if (!Number.isInteger(watchAgentMaxTurns) || watchAgentMaxTurns < 1 || watchAgentMaxTurns > 128) {
@@ -92,6 +97,10 @@ export function loadConfig(env?: NodeJS.ProcessEnv): AppConfig {
     futuPythonExecutable: source.FUTU_PYTHON?.trim() || "/usr/bin/python3",
     futuOpenDHost: source.FUTU_OPEND_HOST?.trim() || "127.0.0.1",
     futuOpenDPort,
+    futuOpenApiAppKey: optional(source.FUTU_OPENAPI_APP_KEY),
+    futuOpenApiPrivateKey: optional(source.FUTU_OPENAPI_PRIVATE_KEY),
+    futuOpenApiPrivateKeyPath: optional(source.FUTU_OPENAPI_PRIVATE_KEY_PATH),
+    futuOpenApiSignAlg,
     searchMaxResults,
     tracingEnabled: booleanValue(source.TRACING_ENABLED, true, "TRACING_ENABLED"),
     traceContentEnabled: booleanValue(source.TRACE_CONTENT_ENABLED, true, "TRACE_CONTENT_ENABLED"),
@@ -120,6 +129,12 @@ export function loadLocalEnv(): void {
     const code = error instanceof Error && "code" in error ? error.code : undefined;
     if (code !== "ENOENT") throw error;
   }
+}
+
+function parseFutuOpenApiSignAlg(value: string | undefined): "Ed25519" | "RSA-SHA256" {
+  const normalized = value?.trim() || "Ed25519";
+  if (normalized === "Ed25519" || normalized === "RSA-SHA256") return normalized;
+  throw new Error("FUTU_OPENAPI_SIGN_ALG must be Ed25519 or RSA-SHA256.");
 }
 
 function optional(value: string | undefined): string | undefined {

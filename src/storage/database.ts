@@ -7,6 +7,7 @@ import { parseTavilyKeysFromEnv } from "../tavily/keys.js";
 import { phoenixDataDirectory } from "../project-paths.js";
 import { isMainlandSecurity } from "../market/normalized-market.js";
 import { isCurrentOrPreviousTradingDay } from "../market/trading-day.js";
+import { PoliticalRiskStore } from "../political-risk/store.js";
 import { WatchStore } from "../watch/store.js";
 
 export type RunStatus = "running" | "succeeded" | "failed" | "skipped";
@@ -189,6 +190,7 @@ export interface FeishuConversation {
 export class InvestmentDatabase {
   private readonly db: DatabaseSync;
   readonly watches: WatchStore;
+  readonly politicalRisks: PoliticalRiskStore;
 
   constructor(filename: string) {
     if (filename !== ":memory:") mkdirSync(path.dirname(filename), { recursive: true });
@@ -196,6 +198,7 @@ export class InvestmentDatabase {
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
     this.migrate();
     this.watches = new WatchStore(this.db);
+    this.politicalRisks = new PoliticalRiskStore(this.db, this.watches);
   }
 
   close(): void {
@@ -386,6 +389,22 @@ export class InvestmentDatabase {
 
   releaseScheduledTask(task: TaskName, slot: string): void {
     this.db.prepare("DELETE FROM task_schedule_dispatches WHERE task = ? AND slot = ?").run(task, slot);
+  }
+
+  researchHistory() {
+    return this.db.prepare("SELECT payload FROM portfolio_research_signals ORDER BY day DESC").all()
+      .map(row => JSON.parse(String(row.payload)) as import("../portfolio/research.js").Signal);
+  }
+
+  saveResearchSignals(signals: import("../portfolio/research.js").Signal[]) {
+    const save = this.db.prepare(`INSERT INTO portfolio_research_signals(symbol,day,version,payload)
+      VALUES(?,?,?,?) ON CONFLICT(symbol,day,version) DO UPDATE SET payload=excluded.payload
+      WHERE json_extract(payload,'$.done')=0 AND json_extract(payload,'$.run')=json_extract(excluded.payload,'$.run')`);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const s of signals) save.run(s.symbol, s.day, s.version, JSON.stringify(s));
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
   listCustomTasks(): CustomTask[] {
@@ -598,6 +617,20 @@ export class InvestmentDatabase {
       WHERE p.id = ?
     `).get(id);
     return row ? mapPortfolioPosition(row, now) : undefined;
+  }
+
+  previousPricedRisk(positionId: string, before: string) {
+    return this.db.prepare(`
+      SELECT checked_at AS checkedAt, severity, current_price AS price,
+             CASE WHEN json_valid(raw_data_json) THEN
+               substr(json_extract(raw_data_json, '$.evidence[0].row.asOf'), 1, 10)
+             END AS quoteDay,
+             pnl_pct AS pnlPct, day_change_pct AS dayChangePct,
+             main_net_inflow / 10000.0 AS mainNetInflowWan, risk_summary AS reason
+      FROM position_risk_checks
+      WHERE position_id = ? AND checked_at < ? AND current_price > 0
+      ORDER BY checked_at DESC LIMIT 1
+    `).get(positionId, before) ?? null;
   }
 
   savePositionRiskCheck(input: PositionRiskCheckInput): {
@@ -878,6 +911,9 @@ export class InvestmentDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_position_risk_latest
         ON position_risk_checks(position_id, checked_at DESC);
+      CREATE TABLE IF NOT EXISTS portfolio_research_signals (
+        symbol TEXT NOT NULL, day TEXT NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY(symbol,day,version));
       CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mcp_servers (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, endpoint TEXT NOT NULL, enabled INTEGER NOT NULL,
