@@ -23,6 +23,7 @@
   --shadow:0 20px 70px #0002,0 0 0 1px #0001;
   --chart-grid-line:#c8c8d0;
   --chart-grid-strong:#a9a9b2;
+  --chat-chart-series:#2565d4 #9b4dcc #008477 #b3571e #c24472 #2675a0 #537627 #a63139 #504dbe #826024 #24746b #815296;
   --rail-width:52px;
   --sidebar-width:220px;
   font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue","PingFang SC",sans-serif;
@@ -55,6 +56,7 @@
   --shadow:0 24px 80px #000a,0 0 0 1px #ffffff12;
   --chart-grid-line:#3c3c3c;
   --chart-grid-strong:#5a5a5a;
+  --chat-chart-series:#6ca1ff #c592fc #4ed1bb #fa9c61 #ef82ae #69bee3 #afd76e #f47b83 #9f9aff #e1bb69 #7ac4b6 #c99ddf;
 }
 * {
   box-sizing:border-box
@@ -721,6 +723,18 @@ body[data-connection="error"] .system-line>.live-dot,body[data-connection="error
   color:var(--muted);
   margin-bottom:7px
 }
+chat-chart { display:block; min-width:0; }
+.chat-chart { margin:16px 0; min-width:0; }
+.chat-chart-caption { line-height:1.45; }
+.chat-chart-subtitle { margin-top:3px; color:var(--muted); font-size:12px; }
+.chat-chart-plot { width:100%; height:256px; }
+.chat-chart-legend { display:flex; flex-wrap:wrap; justify-content:center; gap:4px 16px; margin:0; padding:0; list-style:none; color:var(--muted); font-size:12px; }
+.chat-chart-legend li { display:flex; align-items:center; gap:6px; min-width:0; }
+.chat-chart-swatch { flex:0 0 15px; border-top:2px solid; }
+.chat-chart-tooltip { max-width:min(320px,60vw); white-space:normal; }
+.chat-chart-tooltip-entry { display:grid; grid-template-columns:8px minmax(0,1fr) auto; align-items:baseline; gap:7px; margin-top:4px; }
+.chat-chart-tooltip-dot { width:8px; height:8px; border-radius:50%; }
+.chat-chart-tooltip-entry b { font-variant-numeric:tabular-nums; text-align:right; }
 .message.user {
   margin-left:12%
 }

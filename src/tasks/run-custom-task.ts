@@ -13,6 +13,8 @@ import { createRuntimeTools } from "../tools/runtime-tools.js";
 import { createMcpAgentTools } from "../mcp/agent-tools.js";
 import { prepareResearch, researchId } from "../portfolio/research.js";
 import { getTaskSettings } from "./task-settings.js";
+import { createRenderChatChartTool } from "../tools/chart-tools.js";
+import { collectReportCharts, reportChartInstructions, stripReportChartMarkers } from "./report-charts.js";
 
 /** 自定义研究任务最长运行时间；锁 TTL 略长，避免超时前被其他调度抢走。 */
 const CUSTOM_TASK_TIMEOUT_MS = 30 * 60_000;
@@ -40,10 +42,14 @@ export async function runCustomTask(options: { task: CustomTaskName; config: App
       const research = task.id === researchId
         ? await prepareResearch(db, options.config, now, settings.revision, runId!) : undefined;
       agent = options.createAgent ? await options.createAgent() : await createInvestmentAgent(options.config, {
-        tools: research
-          ? createRuntimeTools(options.config, db).filter(t => ["list_available_skills", "read_skill", "query_futu_news", "query_futu_market", "query_a_share_main_fund_flow", "query_hk_southbound_flow", "run_futu_cli", "fetch_futu_skill_content"].includes(t.name))
-          : [...createRuntimeTools(options.config, db), ...createMcpAgentTools(db.listMcpServers(), { database: db, config: options.config })], includeReportTool: false,
-        systemPromptAppend: "你正在执行用户配置的独立研究任务。按任务目标使用实际注册的只读工具，实时资料必须有来源与时间。只输出最终中文 Markdown 报告；不要执行交易或自行发送消息。",
+        tools: [
+          createRenderChatChartTool("report"),
+          ...(research
+            ? createRuntimeTools(options.config, db).filter(t => ["list_available_skills", "read_skill", "query_futu_news", "query_futu_market", "query_a_share_main_fund_flow", "query_hk_southbound_flow", "run_futu_cli", "fetch_futu_skill_content"].includes(t.name))
+            : [...createRuntimeTools(options.config, db), ...createMcpAgentTools(db.listMcpServers(), { database: db, config: options.config })]),
+        ],
+        includeReportTool: false,
+        systemPromptAppend: `你正在执行用户配置的独立研究任务。按任务目标使用实际注册的只读工具，实时资料必须有来源与时间。只输出最终中文 Markdown 报告；不要执行交易或自行发送消息。\n\n${reportChartInstructions}`,
       });
       timer = setTimeout(() => agent?.abort(), CUSTOM_TASK_TIMEOUT_MS);
       const variables: Record<string, string> = { localNow: new Intl.DateTimeFormat("zh-CN", { timeZone: settings.timezone, dateStyle: "full", timeStyle: "short" }).format(now), nowIso: now.toISOString(), timezone: settings.timezone, mode: "research" };
@@ -55,17 +61,17 @@ export async function runCustomTask(options: { task: CustomTaskName; config: App
         await agent.prompt(prompt + (research?.input ?? ""));
         if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
         const text = finalAssistantText(agent.state.messages);
-        if (!text.trim()) throw new Error("研究任务未返回报告。");
+        if (!stripReportChartMarkers(text).trim()) throw new Error("研究任务未返回报告。");
         const rendered = research?.render(text);
         const report = rendered?.report ?? text;
         const directory = options.reportDirectory ?? reportsDirectory;
         await mkdir(directory, { recursive: true });
         const reportPath = path.join(directory, `${now.toISOString().slice(0, 10)}-${task.id}-${runId}.md`);
         await writeFile(reportPath, `${report}\n`, "utf8");
-        db.saveReport(runId!, reportPath, createHash("sha256").update(report).digest("hex"));
+        db.saveReport(runId!, reportPath, createHash("sha256").update(report).digest("hex"), collectReportCharts(agent.state.messages));
         if (rendered) db.saveResearchSignals(rendered.additions);
         db.succeedRun({ runId: runId!, reportPath, sourceCount: toolCalls, warningCount: 0, usage: observation.usage });
-        if (options.config.notifyOnSuccess) await center.publish({ runId: runId!, severity: "info", title: `Livermore 研究完成：${task.title}`, body: report.slice(0, 12_000) });
+        if (options.config.notifyOnSuccess) await center.publish({ runId: runId!, severity: "info", title: `Livermore 研究完成：${task.title}`, body: stripReportChartMarkers(report).slice(0, 12_000) });
         return { runId, traceId, reportPath };
       } finally { observation.unsubscribe(); unsubscribe(); }
     });

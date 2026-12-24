@@ -24,6 +24,8 @@ const RESERVED_TOOL_NAMES = new Set([
   "list_available_skills",
   "read_skill",
   "save_research_report",
+  "render_chat_chart",
+  "query_market_daily_history",
 ]);
 
 export interface McpAgentToolsOptions {

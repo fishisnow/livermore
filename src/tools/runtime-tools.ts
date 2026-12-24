@@ -27,6 +27,7 @@ import {
   scheduleDescription,
   titleForTask,
 } from "../tasks/task-settings.js";
+import { stripReportChartMarkers } from "../tasks/report-charts.js";
 
 export interface SkillDescriptor {
   name: string;
@@ -449,7 +450,7 @@ async function readLocalReport(filename: string): Promise<string> {
   const resolvedFile = await realpath(filename);
   const relative = path.relative(resolvedReports, resolvedFile);
   if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("Report path is outside data/reports.");
-  return (await readFile(resolvedFile, "utf8")).slice(0, 50_000);
+  return stripReportChartMarkers(await readFile(resolvedFile, "utf8")).slice(0, 50_000);
 }
 
 function frontmatter(content: string, key: string): string {

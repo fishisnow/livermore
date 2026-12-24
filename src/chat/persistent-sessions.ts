@@ -1,6 +1,7 @@
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { InvestmentDatabase } from "../storage/database.js";
 import { restoreChatCompaction } from "./compaction.js";
+import { chartFromToolResult, type ChatOutputBlock } from "../tools/chart-tools.js";
 
 export class ChatSessionError extends Error { constructor(message: string, readonly statusCode: number) { super(message); } }
 interface LoadedSession { agent?: Agent; busy: boolean; lastUsedAt: number }
@@ -93,10 +94,11 @@ export function visibleChatMessages(messages: readonly unknown[]) {
     thinking: string | null;
     tools: string[] | null;
     durationMs: number | null;
+    blocks?: ChatOutputBlock[];
   }> = [];
   let pendingThinking = "";
   let pendingTools: string[] = [];
-  let pendingTexts: string[] = [];
+  let pendingBlocks: ChatOutputBlock[] = [];
   let pendingError: string | null = null;
   let turnOpen = false;
   let turnStartedAt: number | null = null;
@@ -104,14 +106,14 @@ export function visibleChatMessages(messages: readonly unknown[]) {
   let turnElapsedMs: number | null = null;
   const flushAssistant = () => {
     if (!turnOpen) return;
-    const text = pendingTexts.join("\n\n");
-    if (!text && !pendingError && !pendingThinking && pendingTools.length === 0) {
+    if (!pendingBlocks.length && !pendingError && !pendingThinking && pendingTools.length === 0) {
       turnOpen = false;
       return;
     }
     visible.push({
       role: "assistant",
-      text,
+      text: pendingBlocks.flatMap((block) => block.type === "markdown" ? [block.text] : []).join("\n\n"),
+      ...(pendingBlocks.some((block) => block.type === "chart") ? { blocks: pendingBlocks } : {}),
       error: pendingError,
       thinking: pendingThinking || null,
       tools: pendingTools.length > 0 ? pendingTools : null,
@@ -119,7 +121,7 @@ export function visibleChatMessages(messages: readonly unknown[]) {
     });
     pendingThinking = "";
     pendingTools = [];
-    pendingTexts = [];
+    pendingBlocks = [];
     pendingError = null;
     turnOpen = false;
   };
@@ -131,7 +133,7 @@ export function visibleChatMessages(messages: readonly unknown[]) {
       flushAssistant();
       pendingThinking = "";
       pendingTools = [];
-      pendingTexts = [];
+      pendingBlocks = [];
       pendingError = null;
       turnElapsedMs = null;
       const text = chatMessageText(value);
@@ -151,6 +153,8 @@ export function visibleChatMessages(messages: readonly unknown[]) {
     }
     if (!turnOpen) continue;
     if (timestamp != null) turnEndedAt = timestamp;
+    const chart = chartFromToolResult(value);
+    if (chart) pendingBlocks.push(chart);
     if (value.role !== "assistant") continue;
     const elapsedMs = chatElapsedMs(value);
     if (elapsedMs != null) turnElapsedMs = elapsedMs;
@@ -158,7 +162,11 @@ export function visibleChatMessages(messages: readonly unknown[]) {
     const process = chatMessageProcess(value.content);
     if (process.thinking) pendingThinking += process.thinking;
     if (process.tools.length > 0) pendingTools.push(...process.tools);
-    if (text) pendingTexts.push(text);
+    if (text) {
+      const previous = pendingBlocks.at(-1);
+      if (previous?.type === "markdown") previous.text += `\n\n${text}`;
+      else pendingBlocks.push({ type: "markdown", text });
+    }
     if (typeof value.errorMessage === "string" && value.errorMessage) pendingError = value.errorMessage;
   }
   flushAssistant();

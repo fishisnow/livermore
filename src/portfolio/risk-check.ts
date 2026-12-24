@@ -31,6 +31,9 @@ import {
 import { createRuntimeTools } from "../tools/runtime-tools.js";
 import { getTaskSettings } from "../tasks/task-settings.js";
 import { evaluatePriceAlerts } from "./price-alert.js";
+import { createRenderChatChartTool, type ChatChartBlock } from "../tools/chart-tools.js";
+import { collectReportCharts, reportChartInstructions, stripReportChartMarkers } from "../tasks/report-charts.js";
+import { finalAssistantText } from "../chat/livermore-chat-agent.js";
 
 type Severity = "normal" | "warning" | "critical";
 
@@ -73,6 +76,7 @@ export interface PortfolioAgentInput {
 
 export interface PortfolioAgentResult {
   analysis: string;
+  charts?: ChatChartBlock[];
   futuResults: FutuMarketResult[];
   fundFlowResults: EastmoneyFundFlowResult[];
   usage: RunUsage;
@@ -281,6 +285,7 @@ export async function runPortfolioRiskCheck(options: PortfolioRiskOptions): Prom
           const result = await telemetry.withSpan("agent.run", { "openinference.span.kind": "AGENT" },
             (_, parentContext) => (options.explainRisk ?? runPortfolioAgent)({ ...agentInput, parentContext, snapshot }));
           agentResult.analysis = result.analysis;
+          agentResult.charts = result.charts;
           agentResult.usage = result.usage;
         } catch (error) {
           console.warn("风险解读不可用，保留规则复核", error);
@@ -302,6 +307,7 @@ export async function runPortfolioRiskCheck(options: PortfolioRiskOptions): Prom
         report,
         database,
         options.reportDirectory ?? reportsDirectory,
+        agentResult.charts,
       );
       if (positions.length > 0) {
         await telemetry.withSpan("portfolio.summary_delivery", {
@@ -318,7 +324,7 @@ export async function runPortfolioRiskCheck(options: PortfolioRiskOptions): Prom
               assessed,
               now,
               options.config.timezone,
-              agentResult.analysis,
+              stripReportChartMarkers(agentResult.analysis),
             ),
           });
         });
@@ -414,9 +420,9 @@ async function runPortfolioAgent(input: PortfolioAgentInput) {
     .filter(tool => ["list_available_skills", "read_skill", "query_futu_news", "query_futu_market",
       "query_a_share_main_fund_flow", "query_hk_southbound_flow", "run_futu_cli", "fetch_futu_skill_content"].includes(tool.name));
   const agent = await createInvestmentAgent(input.config, {
-    tools: [...tools, ...createMcpAgentTools(input.database.listMcpServers(), { database: input.database, config: input.config }), ...createPoliticalRiskTools(input.database, "portfolio")],
+    tools: [createRenderChatChartTool("report"), ...tools, ...createMcpAgentTools(input.database.listMcpServers(), { database: input.database, config: input.config }), ...createPoliticalRiskTools(input.database, "portfolio")],
     includeReportTool: false,
-    systemPromptAppend: (input.taskPrompt ?? getTaskSettings(input.database, "portfolio-risk-check", input.config.timezone).prompt) + "\n\n" + politicalRiskInstructions,
+    systemPromptAppend: [input.taskPrompt ?? getTaskSettings(input.database, "portfolio-risk-check", input.config.timezone).prompt, politicalRiskInstructions, reportChartInstructions].join("\n\n"),
   });
   const prompt = buildAgentPrompt(input.positions, input.localDate, input.localTime, input.config.timezone) + "\n系统复核快照：" + JSON.stringify(input.snapshot);
   const observation = observeAgent(agent, input.telemetry, input.parentContext);
@@ -429,8 +435,8 @@ async function runPortfolioAgent(input: PortfolioAgentInput) {
   }
   const analysis = finalAssistantText(agent.state.messages);
   if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
-  if (!analysis.trim()) throw new Error("风险解读为空");
-  return { analysis, usage: observation.usage };
+  if (!stripReportChartMarkers(analysis).trim()) throw new Error("风险解读为空");
+  return { analysis, charts: collectReportCharts(agent.state.messages), usage: observation.usage };
 }
 
 export async function collectQuotes(config: AppConfig, symbols: string[], query = queryFutuMarket) {
@@ -450,21 +456,6 @@ export async function collectQuotes(config: AppConfig, symbols: string[], query 
     if (pending.length) console.warn("缺少有效行情", pending);
   }
   return [{ source: "futuapi", rows } satisfies FutuMarketResult];
-}
-
-function finalAssistantText(messages: readonly unknown[]): string {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (!message || typeof message !== "object" || (message as { role?: unknown }).role !== "assistant") continue;
-    const content = (message as { content?: unknown }).content;
-    if (!Array.isArray(content)) continue;
-    return content.flatMap((item) => {
-      if (!item || typeof item !== "object") return [];
-      const value = item as { type?: unknown; text?: unknown };
-      return value.type === "text" && typeof value.text === "string" ? [value.text] : [];
-    }).join("\n").trim();
-  }
-  return "";
 }
 
 export function buildAgentPrompt(
@@ -601,11 +592,12 @@ async function persistReport(
   report: string,
   database: InvestmentDatabase,
   directory: string,
+  charts?: readonly ChatChartBlock[],
 ): Promise<string> {
   await mkdir(directory, { recursive: true });
   const target = path.join(directory, `${date}-${time}-portfolio-risk-check-${runId.slice(0, 8)}.md`);
   await writeFile(target, `${report.trim()}\n`, "utf8");
-  database.saveReport(runId, target, createHash("sha256").update(report).digest("hex"));
+  database.saveReport(runId, target, createHash("sha256").update(report).digest("hex"), charts);
   return target;
 }
 

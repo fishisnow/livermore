@@ -5,8 +5,48 @@ import { tmpdir } from "node:os";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import { InvestmentDatabase } from "../src/storage/database.js";
 import { PersistentChatSessions, stampChatTurnDuration, transcriptBeforeUserTurn, visibleChatMessages } from "../src/chat/persistent-sessions.js";
+import { createRenderChatChartTool } from "../src/tools/chart-tools.js";
 
 describe("durable chat history", () => {
+  it("replays validated charts between Markdown blocks in tool-result order", async () => {
+    const tool = createRenderChatChartTool();
+    const args = {
+      kind: "line", title: "指数对比", subtitle: "基准 = 100", xKey: "date",
+      series: [{ key: "sp500", label: "标普 500" }, { key: "nasdaq", label: "纳斯达克" }],
+      rows: [{ date: "12/18", sp500: 100, nasdaq: 100 }, { date: "12/21", sp500: null }, { date: "12/22", sp500: 101, nasdaq: 0 }],
+    };
+    const first = await tool.execute("first", args);
+    const second = await tool.execute("second", { ...args, kind: "bar", title: "分项对比" });
+    expect(first.details.chart.rows[1]).toEqual({ date: "12/21", sp500: null, nasdaq: null });
+    expect(first.details.chart.rows[2]?.nasdaq).toBe(0);
+    const db = new InvestmentDatabase(":memory:");
+    try {
+      const session = db.createChat();
+      db.saveChat(session.id, [
+        { role: "user", content: "画图" },
+        { role: "assistant", content: [{ type: "text", text: "先看两张图。" }] },
+        { role: "toolResult", toolName: tool.name, toolCallId: "first", isError: false, ...first },
+        { role: "toolResult", toolName: tool.name, toolCallId: "invalid", isError: true, ...first },
+        { role: "toolResult", toolName: tool.name, toolCallId: "second", isError: false, ...second },
+        { role: "assistant", content: [{ type: "text", text: "接着看结论。" }] },
+        { role: "user", content: "只要图" },
+        { role: "toolResult", toolName: tool.name, toolCallId: "chart-only", isError: false, ...await tool.execute("chart-only", args) },
+      ], "idle");
+      const visible = visibleChatMessages(db.getChat(session.id)!.messages);
+      expect(visible[1]).toMatchObject({
+        text: "先看两张图。\n\n接着看结论。",
+        blocks: [
+          { type: "markdown", text: "先看两张图。" }, first.details.chart, second.details.chart,
+          { type: "markdown", text: "接着看结论。" },
+        ],
+      });
+      expect(visible[3]).toMatchObject({ text: "", blocks: [{ type: "chart", title: args.title }] });
+      await expect(tool.execute("bad-value", { ...args, rows: [{ date: "12/18", sp500: "100" }] })).rejects.toThrow("finite number or null");
+      await expect(tool.execute("all-missing", { ...args, rows: [{ date: "12/18", sp500: null }] })).rejects.toThrow("at least one numeric value");
+      await expect(tool.execute("duplicate", { ...args, rows: [args.rows[0], args.rows[0]] })).rejects.toThrow("Duplicate chart category");
+    } finally { db.close(); }
+  });
+
   it("keeps previous conversations and tool context across database and agent restarts", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "livermore-history-"));
     const filename = path.join(directory, "test.db");

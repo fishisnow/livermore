@@ -19,6 +19,9 @@ import { getTavilyKeyPool } from "../tavily/pool.js";
 import { taskDefinitions } from "./task-definitions.js";
 import type { BriefingMode, BriefingTask, SourceItem } from "./types.js";
 import { getTaskSettings, renderBriefingPrompt } from "../tasks/task-settings.js";
+import { finalAssistantText } from "../chat/livermore-chat-agent.js";
+import { createRenderChatChartTool, type ChatChartBlock } from "../tools/chart-tools.js";
+import { collectReportCharts, reportChartInstructions, stripReportChartMarkers } from "../tasks/report-charts.js";
 
 export interface RunBriefingOptions {
   task: BriefingTask;
@@ -121,6 +124,7 @@ export async function runBriefing(options: RunBriefingOptions): Promise<RunBrief
       const generated = sources.length === 0
         ? {
           content: emptyReport(options.task, mode, localDate, localTime),
+          charts: [],
           usage: zeroUsage(options.config.modelCostCurrency),
         }
         : await telemetry.withSpan("agent.run", {
@@ -142,7 +146,7 @@ export async function runBriefing(options: RunBriefingOptions): Promise<RunBrief
         const filename = `${localDate}-${localTime}-${options.task}-${runId.slice(0, 8)}.md`;
         const target = path.join(reportsDirectory, filename);
         await writeFile(target, `${generated.content.trim()}\n`, "utf8");
-        database.saveReport(runId, target, createHash("sha256").update(generated.content).digest("hex"));
+        database.saveReport(runId, target, createHash("sha256").update(generated.content).digest("hex"), generated.charts);
         return target;
       });
 
@@ -182,7 +186,7 @@ export async function runBriefing(options: RunBriefingOptions): Promise<RunBrief
             collection.warnings.length > 0 ? `提示：${collection.warnings.join("；")}` : "",
             `评估：\n${evaluationSummary}`,
             "",
-            generated.content.slice(0, 12_000),
+            stripReportChartMarkers(generated.content).slice(0, 12_000),
           ].filter(Boolean).join("\n"),
         }));
       }
@@ -265,28 +269,29 @@ async function generateReport(
   telemetry: Telemetry,
   parentContext: Context,
   database: InvestmentDatabase,
-): Promise<{ content: string; usage: RunUsage }> {
+): Promise<{ content: string; charts: ChatChartBlock[]; usage: RunUsage }> {
   const polymarketServers = database.listMcpServers().filter(server =>
     server.endpoint.replace(/\/$/, "") === "https://mcp.polymarket.com/mcp");
-  const agent = options.createAgent ? await options.createAgent(options.config) : await createInvestmentAgent(options.config,
-    options.replayPath ? {} : {
-      tools: [
+  const agent = options.createAgent ? await options.createAgent(options.config) : await createInvestmentAgent(options.config, {
+    tools: [
+      createRenderChatChartTool("report"),
+      ...(options.replayPath ? [] : [
         ...createPoliticalRiskTools(database, "briefing"),
         ...createMcpAgentTools(polymarketServers, { database, config: options.config }),
-      ],
-      systemPromptAppend: politicalRiskInstructions,
-    });
-  let content = "";
-  const observation = observeAgent(agent, telemetry, parentContext);
-  agent.subscribe((event) => {
-    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-      content += event.assistantMessageEvent.delta;
-    }
+      ]),
+    ],
+    systemPromptAppend: options.replayPath ? reportChartInstructions : `${politicalRiskInstructions}\n\n${reportChartInstructions}`,
   });
-  await agent.prompt(prompt);
+  const observation = observeAgent(agent, telemetry, parentContext);
+  try {
+    await agent.prompt(prompt);
+  } finally {
+    observation.unsubscribe();
+  }
   if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
-  if (!content.trim()) throw new Error("The model returned an empty briefing.");
-  return { content, usage: observation.usage };
+  const content = finalAssistantText(agent.state.messages);
+  if (!stripReportChartMarkers(content).trim()) throw new Error("The model returned an empty briefing.");
+  return { content, charts: collectReportCharts(agent.state.messages), usage: observation.usage };
 }
 
 function emptyReport(task: BriefingTask, mode: string, date: string, time: string): string {

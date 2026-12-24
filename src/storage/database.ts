@@ -9,6 +9,7 @@ import { isMainlandSecurity } from "../market/normalized-market.js";
 import { isCurrentOrPreviousTradingDay } from "../market/trading-day.js";
 import { PoliticalRiskStore } from "../political-risk/store.js";
 import { WatchStore } from "../watch/store.js";
+import type { ChatChartBlock } from "../tools/chart-tools.js";
 
 export type RunStatus = "running" | "succeeded" | "failed" | "skipped";
 export type BuiltinTaskName = BriefingTask | "portfolio-risk-check";
@@ -309,9 +310,31 @@ export class InvestmentDatabase {
     }
   }
 
-  saveReport(runId: string, reportPath: string, contentHash: string): void {
-    this.db.prepare("INSERT INTO reports (id, run_id, path, content_hash, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(randomUUID(), runId, reportPath, contentHash, new Date().toISOString());
+  saveReport(runId: string, reportPath: string, contentHash: string, charts: readonly ChatChartBlock[] = []): void {
+    const id = randomUUID();
+    const insert = this.db.prepare("INSERT INTO reports (id, run_id, path, content_hash, created_at) VALUES (?, ?, ?, ?, ?)");
+    const now = new Date().toISOString();
+    if (charts.length === 0) {
+      insert.run(id, runId, reportPath, contentHash, now);
+      return;
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      insert.run(id, runId, reportPath, contentHash, now);
+      this.db.prepare("INSERT INTO report_charts (report_id, charts_json) VALUES (?, ?)").run(id, JSON.stringify(charts));
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  getReportCharts(runId: string, reportPath: string): ChatChartBlock[] {
+    const row = this.db.prepare(`
+      SELECT c.charts_json FROM reports r LEFT JOIN report_charts c ON c.report_id = r.id
+      WHERE r.run_id = ? AND r.path = ? ORDER BY r.rowid DESC LIMIT 1
+    `).get(runId, reportPath) as { charts_json: string | null } | undefined;
+    return row?.charts_json ? JSON.parse(row.charts_json) as ChatChartBlock[] : [];
   }
 
   saveEvaluation(runId: string, evaluator: string, score: number, label: string, explanation: string): void {
@@ -868,6 +891,9 @@ export class InvestmentDatabase {
       CREATE TABLE IF NOT EXISTS reports (
         id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES task_runs(id), path TEXT NOT NULL,
         content_hash TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS report_charts (
+        report_id TEXT PRIMARY KEY REFERENCES reports(id) ON DELETE CASCADE, charts_json TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS evaluations (
         id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES task_runs(id), evaluator TEXT NOT NULL,

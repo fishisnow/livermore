@@ -36,6 +36,8 @@ import { notificationPreview } from "./notifications/macos-channel.js";
 import { createCustomResearchTask, defaultTaskSettings, isBuiltinTaskName, listTaskNames, modesForTask, titleForTask } from "./tasks/task-settings.js";
 import { noteChatTranscriptCut, promptChat } from "./chat/compaction.js";
 import { ChatSessionError, PersistentChatSessions, stampChatTurnDuration, transcriptBeforeUserTurn, visibleChatMessages } from "./chat/persistent-sessions.js";
+import { chartFromToolResult, createChatMarketHistoryTool, createRenderChatChartTool } from "./tools/chart-tools.js";
+import { reportOutputBlocks, stripReportChartMarkers } from "./tasks/report-charts.js";
 import { queryJiucaishuoEquityBond } from "./market/jiucaishuo-equity-bond.js";
 import { queryIndustryPanorama } from "./market/market-breadth-proxy.js";
 import { queryJiucaishuoFearGreed } from "./market/jiucaishuo-fear-greed.js";
@@ -302,9 +304,14 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const id = decodeURIComponent(url.pathname.slice("/api/runs/".length));
     const run = database.getRun(id);
     if (!run) return sendJson(response, 404, { error: "Run not found." });
-    let report: string | null = null;
-    if (run.reportPath) report = await safeReadReport(run.reportPath);
-    sendJson(response, 200, { ...run, evaluations: database.getRunEvaluations(id), report });
+    const markdown = run.reportPath ? await safeReadReport(run.reportPath) : null;
+    const charts = run.reportPath ? database.getReportCharts(id, run.reportPath) : [];
+    sendJson(response, 200, {
+      ...run,
+      evaluations: database.getRunEvaluations(id),
+      report: markdown === null ? null : stripReportChartMarkers(markdown),
+      ...(markdown !== null && charts.length ? { reportBlocks: reportOutputBlocks(markdown, charts) } : {}),
+    });
   } else if (request.method === "POST" && url.pathname.startsWith("/api/tasks/") && url.pathname.endsWith("/run")) {
     const task = url.pathname.slice("/api/tasks/".length, -"/run".length) as TaskName;
     if (!isTaskName(task, database)) {
@@ -384,12 +391,19 @@ async function chat(request: IncomingMessage, response: ServerResponse): Promise
       "livermore.chat.message_length": message.length,
     }, async (_span, activeContext) => {
       const observation = observeAgent(agent, telemetry, activeContext);
+      let firstTextDelta = true;
       const unsubscribe = agent.subscribe((event) => {
         if (event.type === "message_end" || event.type === "turn_end") database.saveChat(sessionId, agent.state.messages, "running");
-        if (event.type === "message_update") {
+        if (event.type === "message_end") {
+          firstTextDelta = true;
+          const chart = chartFromToolResult(event.message);
+          if (chart) sendSse(response, "chart", chart);
+        } else if (event.type === "message_update") {
           const chunk = event.assistantMessageEvent;
-          if (chunk.type === "text_delta" && chunk.delta) sendSse(response, "delta", { text: chunk.delta });
-          else if (chunk.type === "thinking_delta" && chunk.delta) sendSse(response, "thinking", { text: chunk.delta });
+          if (chunk.type === "text_delta" && chunk.delta) {
+            sendSse(response, "delta", { text: chunk.delta, ...(firstTextDelta ? { newMessage: true } : {}) });
+            firstTextDelta = false;
+          } else if (chunk.type === "thinking_delta" && chunk.delta) sendSse(response, "thinking", { text: chunk.delta });
         } else if (event.type === "tool_execution_start") {
           sendSse(response, "tool_start", { id: event.toolCallId, name: event.toolName });
         } else if (event.type === "tool_execution_end") {
@@ -419,7 +433,7 @@ async function chat(request: IncomingMessage, response: ServerResponse): Promise
 
 async function capabilitySnapshot(refresh = false) {
   const skills = await listSkillDescriptors(refresh);
-  const tools = [createReportTool(), ...createRuntimeTools(config, database), ...createPoliticalRiskTools(database, "chat")].map((tool) => ({
+  const tools = [createReportTool(), ...createRuntimeTools(config, database), ...createPoliticalRiskTools(database, "chat"), createChatMarketHistoryTool(config), createRenderChatChartTool()].map((tool) => ({
     name: tool.name,
     label: tool.label,
     description: tool.description,

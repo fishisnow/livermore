@@ -2,6 +2,7 @@ import { loadPoliticalRisks } from "./political-risk.js";
 import { disposeTrendChart, renderTrendChart, resizeTrendChart, trendActivity } from "./trend-chart.js";
 import { bindIntradaySparkHover, renderIntradaySpark } from "./intraday-spark.js";
 import { bindRadar, openRadar, prefetchRadar, setRadarPhoenixUrl } from "./radar.js";
+import { createChatChart, refreshChatChartTheme } from "./chat-chart.js";
 
 bindRadar((message) => showToast(message));
 
@@ -75,6 +76,7 @@ function setAppearance(value) {
   appearance = ["system", "light", "dark"].includes(value) ? value : "system";
   localStorage.setItem("livermore.appearance", appearance);
   document.documentElement.dataset.theme = appearance === "system" ? (systemAppearance.matches ? "dark" : "light") : appearance;
+  refreshChatChartTheme(document);
   document.querySelector("#appearance").value = appearance;
   nativeBridge?.postMessage({ type: "appearance", value: appearance });
 }
@@ -485,6 +487,9 @@ document.querySelector("#view-all-runs").addEventListener("click", () => {
   if (state.dashboard) renderDashboard(state.dashboard);
 });
 document.querySelector("#close-dialog").addEventListener("click", () => elements.dialog.close());
+elements.dialog.addEventListener("close", () => {
+  if (!elements.dialog.open) elements.dialogReport.replaceChildren();
+});
 document.querySelector("#portfolio-open").addEventListener("click", openPortfolio);
 document.querySelector("#close-portfolio-dialog").addEventListener("click", () => setView("chat"));
 document.querySelector("#position-form").addEventListener("submit", savePosition);
@@ -2095,6 +2100,7 @@ async function openChat(id) {
       const failure = chatFailureText(message.error);
       appendMessage(message.role, message.text ? (failure ? `${message.text}\n\n${failure}` : message.text) : (failure || message.text), {
         source: message.text,
+        blocks: message.blocks && (failure ? [...message.blocks, { type: "markdown", text: failure }] : message.blocks),
         thinking: message.thinking,
         tools: message.tools,
         durationMs: message.durationMs,
@@ -3151,6 +3157,8 @@ async function sendMessage(rawMessage, options = {}) {
   const assistantArticle = assistantBody.closest(".message.assistant");
   const process = createMessageProcess(assistantArticle, { open: true, live: true });
   let accumulated = "";
+  let markdown = "";
+  let markdownNode = null;
   let completed = false;
   let interrupted = false;
 
@@ -3187,9 +3195,17 @@ async function sendMessage(rawMessage, options = {}) {
           localStorage.setItem("livermore.sessionId", state.sessionId);
           loadChatHistory();
         } else if (event.type === "delta") {
-          accumulated += event.data.text;
-          assistantBody.innerHTML = renderReportMarkdown(accumulated);
-          if (assistantArticle) assistantArticle._sourceText = accumulated;
+          const { text, newMessage } = event.data;
+          accumulated += (newMessage && accumulated ? "\n\n" : "") + text;
+          markdown += (newMessage && markdown ? "\n\n" : "") + text;
+          if (!markdownNode) markdownNode = appendOutputBlock(assistantBody, { type: "markdown", text: markdown });
+          else markdownNode.innerHTML = renderReportMarkdown(markdown);
+          assistantArticle._sourceText = accumulated;
+          scrollMessages();
+        } else if (event.type === "chart") {
+          appendOutputBlock(assistantBody, event.data);
+          markdown = "";
+          markdownNode = null;
           scrollMessages();
         } else if (event.type === "thinking") {
           process.appendThinking(event.data.text || "");
@@ -3215,17 +3231,15 @@ async function sendMessage(rawMessage, options = {}) {
       }
       if (done) break;
     }
-    if (!accumulated) {
-      assistantBody.textContent = "本次没有生成文本回答。";
-    } else if (assistantArticle) {
-      assistantArticle._sourceText = accumulated;
-    }
+    if (!assistantBody.hasChildNodes()) assistantBody.textContent = "本次没有生成文本回答。";
     completed = true;
     process.finish();
     showMessageDuration(assistantArticle, Date.now() - startedAt);
   } catch (error) {
     interrupted = abort.signal.aborted || error?.name === "AbortError";
-    assistantBody.innerHTML = `<p>${interrupted ? "已中断本次回答。" : `对话没有完成：${escapeHtml(error.message)}`}</p>`;
+    const failure = document.createElement("p");
+    failure.textContent = interrupted ? "已中断本次回答。" : `对话没有完成：${error.message}`;
+    assistantBody.append(failure);
     process.finish({ failed: true });
     showMessageDuration(assistantArticle, Date.now() - startedAt);
   } finally {
@@ -3286,6 +3300,18 @@ function startEditMessage(article) {
   textarea.setSelectionRange(textarea.value.length, textarea.value.length);
 }
 
+function appendOutputBlock(body, block) {
+  if (block.type === "chart") {
+    const chart = createChatChart(block);
+    body.append(chart);
+    return chart;
+  }
+  const markdown = document.createElement("div");
+  markdown.innerHTML = renderReportMarkdown(block.text);
+  body.append(markdown);
+  return markdown;
+}
+
 function appendMessage(role, text, options = {}) {
   const article = document.createElement("article");
   article.className = `message ${role}`;
@@ -3303,7 +3329,9 @@ function appendMessage(role, text, options = {}) {
   }
   const body = document.createElement("div");
   body.className = "message-body";
-  body.innerHTML = renderReportMarkdown(text);
+  if (options.blocks) {
+    for (const block of options.blocks) appendOutputBlock(body, block);
+  } else body.innerHTML = renderReportMarkdown(text);
   article.append(body);
   const source = options.source ?? text;
   if (source) article._sourceText = source;
@@ -3525,9 +3553,15 @@ async function openRun(id) {
         ${escapeHtml(evaluation.explanation)}
       </div>
     `).join("");
-    elements.dialogReport.innerHTML = run.report
-      ? renderReportMarkdown(run.report)
-      : `<p>${escapeHtml(run.errorMessage || "本次运行没有报告。")}</p>`;
+    if (!elements.dialog.open) return;
+    if (run.reportBlocks) {
+      elements.dialogReport.replaceChildren();
+      for (const block of run.reportBlocks) appendOutputBlock(elements.dialogReport, block);
+    } else {
+      elements.dialogReport.innerHTML = run.report
+        ? renderReportMarkdown(run.report)
+        : `<p>${escapeHtml(run.errorMessage || "本次运行没有报告。")}</p>`;
+    }
   } catch (error) {
     elements.dialogTitle.textContent = "任务读取失败";
     elements.dialogReport.textContent = error.message;
@@ -3821,6 +3855,8 @@ function toolLabel(name) {
     get_task_run: "正在读取任务报告",
     query_a_share_main_fund_flow: "正在查询东方财富主力资金",
     query_futu_market: "正在查询 Futu 行情",
+    query_market_daily_history: "正在查询历史行情",
+    render_chat_chart: "正在生成图表",
     query_futu_news: "正在查询 Futu 资讯",
     query_hk_southbound_flow: "正在查询港股南向资金",
     run_futu_cli: "正在查询富途 CLI",
