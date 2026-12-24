@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f4eb">
+  <title>Livermore · 本地投资研究 Agent</title>
+  <meta name="description" content="在自己的电脑上跟踪市场、巡检持仓、追踪投资主题，并按你的日程生成研究报告。">
+  <link rel="canonical" href="https://fishisnow.github.io/livermore/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Livermore · 本地投资研究 Agent">
+  <meta property="og:description" content="把投资研究做成日常。聊持仓、追踪主题、定时读市场。">
+  <meta property="og:url" content="https://fishisnow.github.io/livermore/">
+  <meta property="og:image" content="https://fishisnow.github.io/livermore/images/indices.png">
+  <link rel="icon" type="image/png" href="./images/site-icon.png">
+  <link rel="stylesheet" href="./site.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳至正文</a>
+  <header class="site-header" id="top">
+    <div class="shell header-inner">
+      <a class="wordmark" href="./" aria-label="Livermore 首页">
+        <img src="./images/site-icon.png" width="34" height="34" alt="">
+        <span>Livermore</span>
+      </a>
+      <nav aria-label="主导航">
+        <a href="#workspace">工作台</a>
+        <a href="#start">安装</a>
+        <a class="source-link" href="https://github.com/fishisnow/livermore">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="shell hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="status-mark" aria-hidden="true"></span>本地投资研究 Agent</p>
+        <h1 id="hero-title">把投资研究<br>做成<span>日常。</span></h1>
+        <p class="hero-description">在自己的电脑上聊持仓、追踪主题、定时读市场。每天的行情、证据和报告，都能随时回看。</p>
+        <div class="actions">
+          <a class="button button-primary" href="#start">开始使用 <span aria-hidden="true">↘</span></a>
+          <a class="button button-text" href="#workspace">看看工作台 <span aria-hidden="true">↓</span></a>
+        </div>
+      </div>
+
+      <figure class="market-preview">
+        <figcaption>
+          <span><span class="status-mark" aria-hidden="true"></span>指数大盘</span>
+          <span class="market-coverage">美股 / A 股 / 港股</span>
+        </figcaption>
+        <div class="market-window">
+          <img src="./images/indices.png" width="1600" height="1040" fetchpriority="high" alt="Livermore 指数大盘截图，显示主要指数的涨跌、成交额、主力净流入及分时走势">
+        </div>
+        <p class="preview-note">应用截图 · 历史行情</p>
+      </figure>
+    </section>
+
+    <section class="shell schedule" aria-label="工作日研究日程示例">
+      <p class="schedule-label">工作日研究日程 <span>示例 · 可自定义</span></p>
+      <ol>
+        <li><span class="schedule-time">08:30</span><span>市场简报</span></li>
+        <li><span class="schedule-time">10:00</span><span>持仓风险巡检</span></li>
+        <li><span class="schedule-time">16:10</span><span>收盘简报</span></li>
+      </ol>
+    </section>
+
+    <section class="workspace" id="workspace" aria-labelledby="workspace-title">
+      <div class="shell">
+        <div class="section-heading">
+          <h2 id="workspace-title">研究工作台</h2>
+          <p>从市场异动出发，追问原因、跟踪证据，再把值得持续关注的问题设为定时任务。</p>
+        </div>
+        <div class="workspace-grid" data-gallery>
+          <ul class="feature-list" aria-label="功能截图">
+            <li><a href="./images/chat.png" data-preview aria-current="true"><strong>研究对话</strong><span>用行情、新闻和资金流追问市场与持仓。</span></a></li>
+            <li><a href="./images/charts.png" data-preview><strong>市场图表</strong><span>浏览涨跌家数、市场情绪和行业全景。</span></a></li>
+            <li><a href="./images/portfolio.png" data-preview><strong>持仓巡检</strong><span>查看盈亏、资金流与需要人工复核的风险。</span></a></li>
+            <li><a href="./images/radar.png" data-preview><strong>主题雷达</strong><span>持续跟踪投资主题的叙事、预期和新证据。</span></a></li>
+            <li><a href="./images/tasks.png" data-preview><strong>定时研究</strong><span>安排市场简报、产业链日报和自定义任务。</span></a></li>
+          </ul>
+          <figure class="workspace-preview">
+            <a class="preview-image" href="./images/chat.png" aria-label="打开研究对话原图">
+              <img src="./images/chat.png" width="1600" height="1040" loading="lazy" decoding="async" alt="Livermore 研究对话界面">
+            </a>
+            <figcaption><span aria-live="polite">研究对话</span><a class="preview-open" href="./images/chat.png" aria-label="查看研究对话原图">查看原图 <span aria-hidden="true">↗</span></a></figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="principles" aria-labelledby="principles-title">
+      <div class="shell principles-inner">
+        <h2 id="principles-title">研究记录留在手边。</h2>
+        <dl>
+          <div><dt>本地优先</dt><dd>持仓、对话、报告和运行记录默认保存在本机。模型和行情查询按配置联网。</dd></div>
+          <div><dt>按时送达</dt><dd>通过 macOS 通知、飞书或企业微信接收任务摘要，随时打开本地完整报告。</dd></div>
+          <div><dt>只做研究</dt><dd>Livermore 不读取券商账户，也不执行交易。风险结论可留待人工复核。</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="shell start" id="start" aria-labelledby="start-title">
+      <div class="section-heading">
+        <h2 id="start-title">在你的电脑上开始</h2>
+        <p>从 GitHub 获取源码。启动后配置模型，查询持仓行情时再接入本机的 Futu OpenD。</p>
+      </div>
+      <div class="install-grid">
+        <article class="install-card">
+          <div class="install-heading"><h3>macOS 桌面版</h3><span>macOS 14+</span></div>
+          <p>构建并安装 Livermore.app。构建需要 Node.js 22.19+ 和 Xcode Command Line Tools。</p>
+          <pre><code>git clone https://github.com/fishisnow/livermore.git
+cd livermore
+npm ci
+npm run desktop:update</code></pre>
+          <a href="https://github.com/fishisnow/livermore/blob/main/docs/MACOS.md">查看桌面版安装说明 <span aria-hidden="true">↗</span></a>
+        </article>
+        <article class="install-card">
+          <div class="install-heading"><h3>命令行 / Web</h3><span>Node.js 22.19+</span></div>
+          <p>安装依赖及本地命令后，从终端启动 Livermore。未安装桌面版时会打开本地 Web 工作台。</p>
+          <pre><code>git clone https://github.com/fishisnow/livermore.git
+cd livermore
+node bin/install.mjs
+livermore</code></pre>
+          <a href="https://github.com/fishisnow/livermore#命令行--web">查看命令行说明 <span aria-hidden="true">↗</span></a>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <a class="wordmark" href="#top" aria-label="Livermore 返回顶部">
+        <img src="./images/site-icon.png" width="30" height="30" alt="" loading="lazy">
+        <span>Livermore</span>
+      </a>
+      <p>Livermore 输出仅供研究参考，不构成投资建议。</p>
+      <a href="https://github.com/fishisnow/livermore/issues">反馈问题 <span aria-hidden="true">↗</span></a>
+    </div>
+  </footer>
+</body>
+</html>
