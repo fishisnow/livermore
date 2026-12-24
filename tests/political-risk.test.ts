@@ -19,6 +19,16 @@ describe("political risk tracking", () => {
       expect(saved.created).toBe(true);
       expect(db.watches.getWatch(saved.risk.watchId)?.status).toBe("active");
       expect(db.politicalRisks.create({ ...draft, title: "同一法案" }, "briefing").created).toBe(false);
+      const { listRadar } = await import("../src/watch/service.js");
+      const { loadConfig } = await import("../src/config.js");
+      const radar = db.watches.insertWatch({
+        title: "存储估值", question: "存储估值是否正在重定价？", rationale: "跟踪估值变化。",
+        origin: "user", scope: { focus: ["估值"], symbols: [], sectors: [], queries: [] },
+      });
+      db.watches.activate(radar.id, new Date().toISOString());
+      const listed = listRadar(db, loadConfig({ TRACING_ENABLED: "false" }));
+      expect(listed.tracking.map(item => item.id)).toEqual([radar.id]);
+      expect(listed.ended.some(item => item.id === saved.risk.watchId)).toBe(false);
       const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => market });
       vi.stubGlobal("fetch", fetch);
       expect(await refreshRiskMarket(db, saved.risk)).toMatchObject({ yes: 0.3, no: 0.7, liquidity: 1200 });

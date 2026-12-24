@@ -85,12 +85,17 @@ export interface WatchDetail {
 
 export function listRadar(database: InvestmentDatabase, config: AppConfig, now = new Date()): RadarList {
   ensureCandidates(database);
-  const tracking = database.watches.listByStatus(["active", "paused"]).map((watch) => presentWatch(database, watch, now, config.timezone));
-  const ended = database.watches.listByStatus(["ended"]).map((watch) => presentWatch(database, watch, now, config.timezone));
-  const candidates = database.watches.listByStatus(["candidate"])
+  const tracking = radarWatches(database, ["active", "paused"]).map((watch) => presentWatch(database, watch, now, config.timezone));
+  const ended = radarWatches(database, ["ended"]).map((watch) => presentWatch(database, watch, now, config.timezone));
+  const candidates = radarWatches(database, ["candidate"])
     .sort((left, right) => Number(right.origin === "user") - Number(left.origin === "user") || right.createdAt.localeCompare(left.createdAt))
     .map((watch) => presentWatch(database, watch, now, config.timezone));
   return { tracking, ended, candidates, modelAvailable: modelConfigured(config) };
+}
+
+function radarWatches(database: InvestmentDatabase, statuses: Array<"candidate" | "active" | "paused" | "ended">) {
+  const politicalWatchIds = new Set(database.politicalRisks.list().map((risk) => risk.watchId));
+  return database.watches.listByStatus(statuses).filter((watch) => !politicalWatchIds.has(watch.id));
 }
 
 export async function refreshCandidates(database: InvestmentDatabase, config: AppConfig, now = new Date()): Promise<RadarList> {

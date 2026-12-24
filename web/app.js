@@ -8,6 +8,7 @@ bindRadar((message) => showToast(message));
 const state = {
   sessionId: localStorage.getItem("livermore.sessionId") || "",
   sending: false,
+  chatAbort: null,
   dashboard: null,
   positions: [],
   trends: null,
@@ -386,7 +387,13 @@ document.querySelector("#clock").textContent = new Intl.DateTimeFormat("zh-CN", 
 
 elements.composer.addEventListener("submit", (event) => {
   event.preventDefault();
+  if (state.sending) return;
   sendMessage(elements.prompt.value);
+});
+elements.send.addEventListener("click", (event) => {
+  if (!state.sending) return;
+  event.preventDefault();
+  interruptChat();
 });
 
 elements.prompt.addEventListener("input", autoSize);
@@ -2051,6 +2058,27 @@ async function restoreConversation() {
   if (state.sessionId) await openChat(state.sessionId);
 }
 
+function chatFailureText(error) {
+  if (!error) return "";
+  if (/abort/i.test(error) || /中断/.test(error)) return "已中断本次回答。";
+  return `对话没有完成：${error}`;
+}
+
+async function waitForChatIdle(id) {
+  if (!id) return;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    try {
+      const response = await fetch(`/api/chat/sessions/${encodeURIComponent(id)}`);
+      if (!response.ok) return;
+      const data = await response.json();
+      if (!data.busy) return;
+    } catch {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+}
+
 async function openChat(id) {
   if (state.sending || state.switchingChat) { showToast("请等待当前对话操作完成后再切换"); return; }
   state.switchingChat = true;
@@ -2064,13 +2092,15 @@ async function openChat(id) {
     state.sessionId = data.id; localStorage.setItem("livermore.sessionId", data.id);
     elements.messages.replaceChildren(elements.welcome); elements.welcome.hidden = data.messages.length > 0;
     for (const message of data.messages) {
-      appendMessage(message.role, message.text + (message.error ? `\n\n对话没有完成：${message.error}` : ""), {
+      const failure = chatFailureText(message.error);
+      appendMessage(message.role, message.text ? (failure ? `${message.text}\n\n${failure}` : message.text) : (failure || message.text), {
         source: message.text,
         thinking: message.thinking,
         tools: message.tools,
+        durationMs: message.durationMs,
       });
     }
-    if (data.error && !data.messages.some((message) => message.error === data.error)) appendMessage("assistant", `对话没有完成：${data.error}`);
+    if (data.error && !data.messages.some((message) => message.error === data.error)) appendMessage("assistant", chatFailureText(data.error));
     document.querySelector("#chat-session-title").textContent = data.title;
     await setView("chat"); await loadChatHistory(); scrollMessages();
   } catch (error) { showToast(`历史会话读取失败：${error.message}`); }
@@ -3057,6 +3087,41 @@ function capabilityStatus(status) {
   })[status] || status;
 }
 
+function setSendState(running) {
+  elements.send.dataset.state = running ? "running" : "idle";
+  elements.send.disabled = false;
+  elements.send.setAttribute("aria-label", running ? "中断生成" : "发送消息");
+  elements.send.title = running ? "中断生成" : "发送消息";
+  elements.send.innerHTML = running
+    ? `<svg class="icon"><use href="#i-stop"/></svg>`
+    : `<svg class="icon"><use href="#i-arrow"/></svg>`;
+}
+
+function interruptChat() {
+  state.chatAbort?.abort();
+}
+
+function formatChatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return `${Math.max(0.1, ms / 1000).toFixed(1)} 秒`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const remain = Math.round(seconds % 60);
+  return remain ? `${minutes} 分 ${remain} 秒` : `${minutes} 分`;
+}
+
+function showMessageDuration(article, durationMs) {
+  if (!article || !Number.isFinite(durationMs) || durationMs < 0) return;
+  let node = article.querySelector(".message-duration");
+  if (!node) {
+    node = document.createElement("div");
+    node.className = "message-duration";
+    article.append(node);
+  }
+  node.textContent = formatChatDuration(durationMs);
+}
+
 async function sendMessage(rawMessage, options = {}) {
   const message = rawMessage?.trim();
   if (!message || state.sending || state.switchingChat) return;
@@ -3072,9 +3137,12 @@ async function sendMessage(rawMessage, options = {}) {
       node = next;
     }
   }
+  const startedAt = Date.now();
+  const abort = new AbortController();
+  state.chatAbort = abort;
   state.sending = true;
   document.body.dataset.sending = "on";
-  elements.send.disabled = true;
+  setSendState(true);
   elements.prompt.value = "";
   autoSize();
   elements.welcome.hidden = true;
@@ -3084,10 +3152,11 @@ async function sendMessage(rawMessage, options = {}) {
   const process = createMessageProcess(assistantArticle, { open: true, live: true });
   let accumulated = "";
   let completed = false;
+  let interrupted = false;
 
   try {
     if (!state.sessionId) {
-      const created = await fetch("/api/chat/sessions", { method: "POST" });
+      const created = await fetch("/api/chat/sessions", { method: "POST", signal: abort.signal });
       const record = await created.json();
       if (!created.ok) throw new Error(record.error || `HTTP ${created.status}`);
       state.sessionId = record.id; localStorage.setItem("livermore.sessionId", record.id);
@@ -3096,6 +3165,7 @@ async function sendMessage(rawMessage, options = {}) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sessionId: state.sessionId || undefined, message, ...(replaceFrom === undefined ? {} : { replaceFrom }) }),
+      signal: abort.signal,
     });
     if (!response.ok || !response.body) {
       const payload = await response.json().catch(() => ({}));
@@ -3152,16 +3222,25 @@ async function sendMessage(rawMessage, options = {}) {
     }
     completed = true;
     process.finish();
+    showMessageDuration(assistantArticle, Date.now() - startedAt);
   } catch (error) {
-    assistantBody.innerHTML = `<p>对话没有完成：${escapeHtml(error.message)}</p>`;
+    interrupted = abort.signal.aborted || error?.name === "AbortError";
+    assistantBody.innerHTML = `<p>${interrupted ? "已中断本次回答。" : `对话没有完成：${escapeHtml(error.message)}`}</p>`;
     process.finish({ failed: true });
+    showMessageDuration(assistantArticle, Date.now() - startedAt);
   } finally {
+    const durationMs = Date.now() - startedAt;
     state.sending = false;
+    state.chatAbort = null;
     delete document.body.dataset.sending;
-    elements.send.disabled = false;
+    setSendState(false);
     elements.toolActivity.hidden = true;
-    if (!completed && state.sessionId) await openChat(state.sessionId);
-    else {
+    if (!completed && state.sessionId) {
+      await waitForChatIdle(state.sessionId);
+      await openChat(state.sessionId);
+      const lastAssistant = [...elements.messages.querySelectorAll(".message.assistant")].at(-1);
+      if (lastAssistant && !lastAssistant.querySelector(".message-duration")) showMessageDuration(lastAssistant, durationMs);
+    } else {
       const title = state.chats.find((item) => item.id === state.sessionId)?.title;
       if (title) document.querySelector("#chat-session-title").textContent = title;
       await loadChatHistory();
@@ -3240,6 +3319,7 @@ function appendMessage(role, text, options = {}) {
     actions.className = "message-actions";
     actions.innerHTML = `<button class="message-copy" type="button">复制</button>`;
     article.append(actions);
+    if (Number.isFinite(options.durationMs)) showMessageDuration(article, options.durationMs);
   }
   elements.messages.append(article);
   scrollMessages();
@@ -3283,6 +3363,17 @@ function createMessageProcess(article, options = {}) {
     status.className = "message-thinking-status";
     body.prepend(status);
   }
+  const followThinking = () => {
+    if (root.dataset.live !== "on" || !root.open) return;
+    const distance = body.scrollHeight - body.scrollTop - body.clientHeight;
+    if (distance > 28 && body.dataset.follow === "off") return;
+    body.scrollTop = body.scrollHeight;
+    body.dataset.follow = "on";
+  };
+  body.addEventListener("scroll", () => {
+    const distance = body.scrollHeight - body.scrollTop - body.clientHeight;
+    body.dataset.follow = distance > 28 ? "off" : "on";
+  });
   const sync = () => {
     const hasSteps = steps.children.length > 0;
     const hasThinking = thinking.trim().length > 0;
@@ -3293,6 +3384,7 @@ function createMessageProcess(article, options = {}) {
     status.hidden = !live || hasSteps || hasThinking;
     status.textContent = live ? "Agent 正在启动…" : "";
     root.hidden = !hasSteps && !hasThinking && !live;
+    followThinking();
   };
   const appendThinking = (chunk) => {
     if (!chunk) return;
@@ -3677,7 +3769,10 @@ function formatMoneyAmount(value) {
 }
 
 function renderMainFlow(position) {
-  return formatMoneyAmount(position.mainNetInflow);
+  const amount = formatMoneyAmount(position.mainNetInflow);
+  if (position.mainNetInflowKind !== "southbound" || position.mainNetInflow == null) return amount;
+  const asOf = position.mainNetInflowAsOf ? ` · ${position.mainNetInflowAsOf}` : "";
+  return `<span title="南向净买入${asOf}">${amount}</span><small class="flow-kind">南向</small>`;
 }
 
 function renderPriceAlerts(position) {

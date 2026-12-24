@@ -35,13 +35,14 @@ import { getTaskSettings, isTaskName, saveTaskSettings, scheduleDescription, tas
 import { notificationPreview } from "./notifications/macos-channel.js";
 import { createCustomResearchTask, defaultTaskSettings, isBuiltinTaskName, listTaskNames, modesForTask, titleForTask } from "./tasks/task-settings.js";
 import { noteChatTranscriptCut, promptChat } from "./chat/compaction.js";
-import { ChatSessionError, PersistentChatSessions, transcriptBeforeUserTurn, visibleChatMessages } from "./chat/persistent-sessions.js";
+import { ChatSessionError, PersistentChatSessions, stampChatTurnDuration, transcriptBeforeUserTurn, visibleChatMessages } from "./chat/persistent-sessions.js";
 import { queryJiucaishuoEquityBond } from "./market/jiucaishuo-equity-bond.js";
 import { queryIndustryPanorama } from "./market/market-breadth-proxy.js";
 import { queryJiucaishuoFearGreed } from "./market/jiucaishuo-fear-greed.js";
 import { queryAshareRiseFall } from "./market/futu-rise-fall.js";
 import { queryNationalTeamFlow } from "./market/national-team-etf-flow.js";
 import { loadPortfolioBarQuotes } from "./market/portfolio-bar.js";
+import { attachHkSouthboundInflows } from "./market/portfolio-southbound.js";
 import { entryAtrStop } from "./portfolio/entry-stop.js";
 import { PortfolioQuoteWatch } from "./market/portfolio-quote-watch.js";
 import { MessageCenter } from "./notifications/message-center.js";
@@ -272,9 +273,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 502, { error: error instanceof Error ? error.message : String(error) });
     }
   } else if (request.method === "GET" && url.pathname === "/api/portfolio") {
-    sendJson(response, 200, { positions: database.listPositions(), atrStopMultiplier: database.getAtrStopMultiplier() });
+    const positions = await attachHkSouthboundInflows(config, database.listPositions());
+    sendJson(response, 200, { positions, atrStopMultiplier: database.getAtrStopMultiplier() });
   } else if (request.method === "GET" && url.pathname === "/api/portfolio/bar") {
-    sendJson(response, 200, await loadPortfolioBarQuotes(database.listPositions(), { config }));
+    const positions = await attachHkSouthboundInflows(config, database.listPositions());
+    sendJson(response, 200, await loadPortfolioBarQuotes(positions, { config }));
   } else if (request.method === "PUT" && url.pathname === "/api/portfolio/settings") {
     const body = await readJsonBody(request) as { atrStopMultiplier?: unknown };
     const value = body.atrStopMultiplier;
@@ -358,6 +361,7 @@ async function chat(request: IncomingMessage, response: ServerResponse): Promise
   }
   if (!agent) throw new ChatSessionError("会话没有准备好。", 500);
   database.saveChat(sessionId, agent.state.messages, "running");
+  const startedAt = Date.now();
   let failure: string | null = null;
 
   response.writeHead(200, {
@@ -406,7 +410,7 @@ async function chat(request: IncomingMessage, response: ServerResponse): Promise
     sendSse(response, "error", { message: error instanceof Error ? error.message : String(error) });
   } finally {
     response.off("close", abortOnClose);
-    database.saveChat(sessionId, agent.state.messages, failure ? "error" : "idle", failure);
+    database.saveChat(sessionId, stampChatTurnDuration(agent.state.messages as unknown[], Date.now() - startedAt), failure ? "error" : "idle", failure);
     sessions.release(sessionId);
     response.end();
     await telemetry.forceFlush();

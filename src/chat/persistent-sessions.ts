@@ -64,6 +64,27 @@ function chatMessageProcess(content: unknown): { thinking: string; tools: string
   return { thinking, tools };
 }
 
+function chatTimestamp(value: Record<string, unknown>): number | null {
+  return typeof value.timestamp === "number" && Number.isFinite(value.timestamp) ? value.timestamp : null;
+}
+
+function chatElapsedMs(value: Record<string, unknown>): number | null {
+  return typeof value.elapsedMs === "number" && Number.isFinite(value.elapsedMs) && value.elapsedMs >= 0 ? value.elapsedMs : null;
+}
+
+export function stampChatTurnDuration(messages: unknown[], elapsedMs: number): unknown[] {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return messages;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message || typeof message !== "object") continue;
+    const value = message as Record<string, unknown>;
+    if (value.role !== "assistant") continue;
+    value.elapsedMs = elapsedMs;
+    break;
+  }
+  return messages;
+}
+
 export function visibleChatMessages(messages: readonly unknown[]) {
   const visible: Array<{
     role: "user" | "assistant";
@@ -71,42 +92,76 @@ export function visibleChatMessages(messages: readonly unknown[]) {
     error: string | null;
     thinking: string | null;
     tools: string[] | null;
+    durationMs: number | null;
   }> = [];
   let pendingThinking = "";
   let pendingTools: string[] = [];
+  let pendingTexts: string[] = [];
+  let pendingError: string | null = null;
+  let turnOpen = false;
+  let turnStartedAt: number | null = null;
+  let turnEndedAt: number | null = null;
+  let turnElapsedMs: number | null = null;
+  const flushAssistant = () => {
+    if (!turnOpen) return;
+    const text = pendingTexts.join("\n\n");
+    if (!text && !pendingError && !pendingThinking && pendingTools.length === 0) {
+      turnOpen = false;
+      return;
+    }
+    visible.push({
+      role: "assistant",
+      text,
+      error: pendingError,
+      thinking: pendingThinking || null,
+      tools: pendingTools.length > 0 ? pendingTools : null,
+      durationMs: turnElapsedMs ?? (turnStartedAt != null && turnEndedAt != null && turnEndedAt >= turnStartedAt ? turnEndedAt - turnStartedAt : null),
+    });
+    pendingThinking = "";
+    pendingTools = [];
+    pendingTexts = [];
+    pendingError = null;
+    turnOpen = false;
+  };
   for (const message of messages) {
     if (!message || typeof message !== "object") continue;
     const value = message as Record<string, unknown>;
+    const timestamp = chatTimestamp(value);
     if (value.role === "user") {
+      flushAssistant();
       pendingThinking = "";
       pendingTools = [];
+      pendingTexts = [];
+      pendingError = null;
+      turnElapsedMs = null;
       const text = chatMessageText(value);
       if (!text && !value.errorMessage) continue;
+      turnOpen = true;
+      turnStartedAt = timestamp;
+      turnEndedAt = timestamp;
       visible.push({
         role: "user",
         text,
         error: typeof value.errorMessage === "string" ? value.errorMessage : null,
         thinking: null,
         tools: null,
+        durationMs: null,
       });
       continue;
     }
+    if (!turnOpen) continue;
+    if (timestamp != null) turnEndedAt = timestamp;
     if (value.role !== "assistant") continue;
+    const elapsedMs = chatElapsedMs(value);
+    if (elapsedMs != null) turnElapsedMs = elapsedMs;
     const text = chatMessageText(value);
     const process = chatMessageProcess(value.content);
     if (process.thinking) pendingThinking += process.thinking;
     if (process.tools.length > 0) pendingTools.push(...process.tools);
-    if (!text && !value.errorMessage) continue;
-    visible.push({
-      role: "assistant",
-      text,
-      error: typeof value.errorMessage === "string" ? value.errorMessage : null,
-      thinking: pendingThinking || null,
-      tools: pendingTools.length > 0 ? pendingTools : null,
-    });
-    pendingThinking = "";
-    pendingTools = [];
+    if (text) pendingTexts.push(text);
+    if (typeof value.errorMessage === "string" && value.errorMessage) pendingError = value.errorMessage;
   }
+  flushAssistant();
   return visible;
 }
 

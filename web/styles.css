@@ -910,6 +910,13 @@ body[data-sending="on"] .message-edit { display:none }
   color:var(--text);
   font:12px/1.55 ui-sans-serif,system-ui,-apple-system,sans-serif
 }
+.message-duration {
+  margin-top:6px;
+  color:var(--faint);
+  font-size:11px;
+  font-variant-numeric:tabular-nums;
+  text-align:right
+}
 .tool-activity {
   display:flex;
   align-items:center;
@@ -975,6 +982,19 @@ body[data-sending="on"] .message-edit { display:none }
 }
 .composer #send:hover {
   filter:brightness(1.12)
+}
+.composer #send[data-state="running"] {
+  background:var(--ink);
+  color:var(--canvas);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--ink) 14%,transparent)
+}
+.composer #send[data-state="running"] .icon {
+  width:12px;
+  height:12px
+}
+.composer #send[data-state="running"]:hover {
+  filter:none;
+  opacity:.86
 }
 .composer>p {
   display:flex;
@@ -1774,6 +1794,15 @@ dialog.portfolio-dialog {
 .holdings-table .col-price { width:5.5% }
 .holdings-table .col-change { width:5.5% }
 .holdings-table .col-flow { width:6.5% }
+.holdings-table td .flow-kind,
+.portfolio-table td .flow-kind {
+  display:block;
+  margin-top:1px;
+  color:var(--muted);
+  font-size:10px;
+  font-weight:500;
+  line-height:1.2;
+}
 .holdings-table .col-alert { width:8% }
 .holdings-table .col-intraday { width:88px }
 .holdings-table .col-trend { width:5.5% }

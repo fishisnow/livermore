@@ -88,28 +88,36 @@ export async function queryHkSouthboundFlow(
   }
 
   const today = options.today ?? hongKongDate(new Date());
-  const rows: HkSouthboundFlowRow[] = [];
-  const errors: string[] = [];
-  for (const symbol of unique) {
+  const settled = await mapPool(unique, 4, async (symbol) => {
     const futuCode = toFutuSecurityCode(symbol);
     if (!futuCode) {
-      errors.push(`${symbol}: 无法转换为富途代码`);
-      continue;
+      return {
+        error: `${symbol}: 无法转换为富途代码`,
+        row: undefined,
+      };
     }
     try {
-      rows.push(await queryOne(config, symbol, futuCode, today, options));
+      return { error: undefined, row: await queryOne(config, symbol, futuCode, today, options) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      errors.push(`${symbol}: ${message}`);
-      rows.push({
-        symbol,
-        futuCode,
-        isToday: false,
-        netDirection: "unknown",
-        recentDays: [],
-        message,
-      });
+      return {
+        error: `${symbol}: ${message}`,
+        row: {
+          symbol,
+          futuCode,
+          isToday: false,
+          netDirection: "unknown" as const,
+          recentDays: [],
+          message,
+        },
+      };
     }
+  });
+  const rows: HkSouthboundFlowRow[] = [];
+  const errors: string[] = [];
+  for (const item of settled) {
+    if (item.error) errors.push(item.error);
+    if (item.row) rows.push(item.row);
   }
 
   return {
@@ -211,4 +219,18 @@ function hongKongDate(value: Date): string {
 
 function southboundNote(): string {
   return "个股南向接口返回净买入金额和股数，不拆分买入额与卖出额。正数为净流入，负数为净流出。通道级当日分时请另查南向合计，不能替代个股数据。";
+}
+
+async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const output: R[] = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      output[index] = await fn(items[index]!);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return output;
 }

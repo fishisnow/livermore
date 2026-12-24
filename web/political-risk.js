@@ -202,6 +202,17 @@ function renderDetail() {
   </article>`;
   renderChart(risk, history, loading);
 }
+function chartPalette() {
+  const root = document.documentElement;
+  const styles = getComputedStyle(root);
+  const muted = styles.getPropertyValue("--muted").trim();
+  const line = styles.getPropertyValue("--soft-line").trim();
+  if (root.dataset.moyu === "on") {
+    const dark = root.dataset.theme === "dark";
+    return { muted, line, lineColor: dark ? "#f4f4f1" : "#161616", areaOpacity: 0.08 };
+  }
+  return { muted, line, lineColor: styles.getPropertyValue("--amber").trim(), areaOpacity: 0.07 };
+}
 function renderChart(risk, history, loading) {
   const container = document.querySelector("#risk-probability-chart");
   if (!container) return;
@@ -216,10 +227,7 @@ function renderChart(risk, history, loading) {
     container.innerHTML = `<div class="risk-chart-empty">${loading ? "正在读取历史概率" : data.length === 1 ? "目前仅有一个概率记录" : "暂无此时间范围的概率数据"}</div>`;
     return;
   }
-  const styles = getComputedStyle(document.documentElement);
-  const color = styles.getPropertyValue("--amber").trim();
-  const muted = styles.getPropertyValue("--muted").trim();
-  const line = styles.getPropertyValue("--soft-line").trim();
+  const colors = chartPalette();
   chart = window.echarts.init(container);
   chart.setOption({
     animation: false,
@@ -228,10 +236,10 @@ function renderChart(risk, history, loading) {
       const value = params[0]?.value;
       return value ? escape(time(value[0])) + "<br>不利结果 " + Number(value[1]).toFixed(1) + "%" : "";
     } },
-    xAxis: { type: "time", boundaryGap: false, axisLine: { lineStyle: { color: line } }, axisLabel: { color: muted, hideOverlap: true, formatter: value => new Date(value).toLocaleString("zh-CN", range === "1d" ? { hour: "2-digit", minute: "2-digit", hour12: false } : { month: "numeric", day: "numeric" }) }, splitLine: { show: false } },
-    yAxis: { type: "value", min: 0, max: 100, interval: 25, axisLabel: { color: muted, formatter: "{value}%" }, splitLine: { lineStyle: { color: line } } },
-    series: [{ type: "line", data, showSymbol: false, symbolSize: 5, lineStyle: { color, width: 2 }, itemStyle: { color }, areaStyle: { color, opacity: 0.07 } }],
-  });
+    xAxis: { type: "time", boundaryGap: false, axisLine: { lineStyle: { color: colors.line } }, axisLabel: { color: colors.muted, hideOverlap: true, formatter: value => new Date(value).toLocaleString("zh-CN", range === "1d" ? { hour: "2-digit", minute: "2-digit", hour12: false } : { month: "numeric", day: "numeric" }) }, splitLine: { show: false } },
+    yAxis: { type: "value", min: 0, max: 100, interval: 25, axisLabel: { color: colors.muted, formatter: "{value}%" }, splitLine: { lineStyle: { color: colors.line } } },
+    series: [{ type: "line", data, showSymbol: false, symbolSize: 5, lineStyle: { color: colors.lineColor, width: 2 }, itemStyle: { color: colors.lineColor }, areaStyle: { color: colors.lineColor, opacity: colors.areaOpacity } }],
+  }, { notMerge: true });
   if (typeof ResizeObserver !== "undefined") {
     chartObserver = new ResizeObserver(() => chart?.resize());
     chartObserver.observe(container);
@@ -373,7 +381,7 @@ detail.addEventListener("submit", async event => {
 });
 new MutationObserver(() => {
   if (document.body.dataset.view === "political-risk" && selectedId) renderDetail();
-}).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+}).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-moyu"] });
 
 document.addEventListener("click", event => {
   const menu = detail.querySelector(".risk-more-menu[open]");

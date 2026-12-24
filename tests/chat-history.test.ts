@@ -4,7 +4,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import type { Agent } from "@earendil-works/pi-agent-core";
 import { InvestmentDatabase } from "../src/storage/database.js";
-import { PersistentChatSessions, transcriptBeforeUserTurn, visibleChatMessages } from "../src/chat/persistent-sessions.js";
+import { PersistentChatSessions, stampChatTurnDuration, transcriptBeforeUserTurn, visibleChatMessages } from "../src/chat/persistent-sessions.js";
 
 describe("durable chat history", () => {
   it("keeps previous conversations and tool context across database and agent restarts", async () => {
@@ -23,8 +23,8 @@ describe("durable chat history", () => {
       expect(restored.state.messages).toEqual(transcript);
       expect(restored.sessionId).toBe(chat.id);
       expect(visibleChatMessages(transcript)).toEqual([
-        { role: "user", text: "记住：测试代号 alpha", error: null, thinking: null, tools: null },
-        { role: "assistant", text: "已记住", error: null, thinking: null, tools: ["read"] },
+        { role: "user", text: "记住：测试代号 alpha", error: null, thinking: null, tools: null, durationMs: null },
+        { role: "assistant", text: "已记住", error: null, thinking: null, tools: ["read"], durationMs: 1 },
       ]);
       const withProcess = [
         { role: "user", content: "查一下任务", timestamp: 1 },
@@ -33,13 +33,47 @@ describe("durable chat history", () => {
         { role: "assistant", content: [{ type: "thinking", thinking: "再读运行记录。" }, { type: "text", text: "最近没有运行。" }], timestamp: 3 },
       ];
       expect(visibleChatMessages(withProcess)).toEqual([
-        { role: "user", text: "查一下任务", error: null, thinking: null, tools: null },
+        { role: "user", text: "查一下任务", error: null, thinking: null, tools: null, durationMs: null },
         {
           role: "assistant",
           text: "最近没有运行。",
           error: null,
           thinking: "先列研究任务。再读运行记录。",
           tools: ["list_research_tasks"],
+          durationMs: 2,
+        },
+      ]);
+      const interrupted = stampChatTurnDuration([
+        { role: "user", content: "查持仓", timestamp: 10 },
+        { role: "assistant", content: [{ type: "thinking", thinking: "先读持仓。" }, { type: "toolCall", id: "1", name: "list_portfolio_positions", arguments: {} }], timestamp: 11 },
+        { role: "toolResult", toolCallId: "1", toolName: "list_portfolio_positions", content: [{ type: "text", text: "[]" }], timestamp: 18 },
+        { role: "assistant", content: [], errorMessage: "This operation was aborted", timestamp: 20 },
+      ], 9400);
+      expect(visibleChatMessages(interrupted)).toEqual([
+        { role: "user", text: "查持仓", error: null, thinking: null, tools: null, durationMs: null },
+        {
+          role: "assistant",
+          text: "",
+          error: "This operation was aborted",
+          thinking: "先读持仓。",
+          tools: ["list_portfolio_positions"],
+          durationMs: 9400,
+        },
+      ]);
+      expect(visibleChatMessages(stampChatTurnDuration([
+        { role: "user", content: "查持仓", timestamp: 10 },
+        { role: "assistant", content: [{ type: "text", text: "先读取持仓。" }], timestamp: 11 },
+        { role: "assistant", content: [{ type: "text", text: "已读取 11 只。" }], timestamp: 16 },
+        { role: "assistant", content: [], errorMessage: "This operation was aborted", timestamp: 20 },
+      ], 9400))).toEqual([
+        { role: "user", text: "查持仓", error: null, thinking: null, tools: null, durationMs: null },
+        {
+          role: "assistant",
+          text: "先读取持仓。\n\n已读取 11 只。",
+          error: "This operation was aborted",
+          thinking: null,
+          tools: null,
+          durationMs: 9400,
         },
       ]);
       expect(() => manager.delete(chat.id)).toThrow("等待");
