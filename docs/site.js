@@ -1,29 +1,44 @@
-const gallery = document.querySelector("[data-gallery]");
-const choices = [...gallery.querySelectorAll("[data-preview]")];
-const preview = gallery.querySelector(".preview-image");
-const image = preview.querySelector("img");
-const caption = gallery.querySelector("[aria-live]");
-const original = gallery.querySelector(".preview-open");
+const carousel = document.querySelector("[data-carousel]");
+const track = carousel.querySelector(".carousel-track");
+const slides = [...track.children];
+const controls = carousel.querySelector(".carousel-controls");
+const counter = carousel.querySelector(".carousel-count");
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-gallery.classList.add("gallery-ready");
+let selected = 0;
+let scrollTimer;
 
-for (const choice of choices) {
-  choice.addEventListener("click", (event) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    if (choice.hasAttribute("aria-current")) return;
-
-    const previous = gallery.querySelector("[aria-current]");
-    const title = choice.querySelector("strong").textContent;
-    previous.removeAttribute("aria-current");
-    choice.setAttribute("aria-current", "true");
-
-    image.src = choice.href;
-    image.alt = `Livermore ${title}界面`;
-    preview.href = choice.href;
-    preview.setAttribute("aria-label", `打开${title}原图`);
-    original.href = choice.href;
-    original.setAttribute("aria-label", `查看${title}原图`);
-    caption.textContent = title;
-  });
+function setSelected(index) {
+  selected = index;
+  const label = `${index + 1} / ${slides.length}`;
+  if (counter.textContent !== label) counter.textContent = label;
 }
+
+function goTo(index) {
+  const next = (index + slides.length) % slides.length;
+  const smooth = !reducedMotion.matches && Math.abs(next - selected) === 1;
+  setSelected(next);
+  track.scrollTo({ left: slides[next].offsetLeft, behavior: smooth ? "smooth" : "instant" });
+}
+
+for (const button of controls.querySelectorAll("button")) {
+  button.addEventListener("click", () => goTo(selected + Number(button.dataset.step)));
+}
+
+track.addEventListener("scroll", () => {
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => {
+    const nearest = Math.round(track.scrollLeft / track.clientWidth);
+    setSelected(Math.min(slides.length - 1, Math.max(0, nearest)));
+  }, 120);
+}, { passive: true });
+
+carousel.addEventListener("keydown", (event) => {
+  const steps = { ArrowLeft: -1, ArrowRight: 1 };
+  if (event.altKey || event.ctrlKey || event.metaKey || !Object.hasOwn(steps, event.key)) return;
+  event.preventDefault();
+  goTo(selected + steps[event.key]);
+});
+
+setSelected(0);
+controls.hidden = false;
