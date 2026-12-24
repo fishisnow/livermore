@@ -2,7 +2,7 @@
 
 跑在你自己电脑上的长期投资研究 Agent。
 
-[项目官网](https://www.fishisnow.cn/livermore/)
+[项目官网](https://www.fishisnow.cn/livermore/) · [下载 macOS 安装包](https://github.com/fishisnow/livermore/releases/download/v0.1.0/Livermore-0.1.0-arm64.dmg)
 
 它帮你盯盘、聊持仓、追踪主题、定时写日报，并把结果推到本机通知、飞书或企业微信。数据留在本地，只做研究与提醒，不连接券商、不下单。
 
@@ -41,6 +41,10 @@
 
 ![主题雷达](docs/images/radar.png)
 
+### 政治风险预警
+
+跟踪政治事件与政策进程。关联 Polymarket 后，可查看不利结果的隐含概率变化，并结合最新研判和潜在资产影响复核风险。
+
 ### 定时研究任务
 
 内置市场简报、AI 产业链日报、持仓风险巡检等任务，也可以自建研究 Prompt 与运行时间。每次运行都会留下报告和执行记录。
@@ -72,7 +76,7 @@
 
 ### macOS 桌面应用（推荐）
 
-1. 安装 [Livermore.app](docs/MACOS.md)（macOS 14+）
+1. [下载 Apple 芯片版 DMG](https://github.com/fishisnow/livermore/releases/download/v0.1.0/Livermore-0.1.0-arm64.dmg)（macOS 14+），打开后将 Livermore 拖入「应用程序」
 2. 首次启动可导入已有项目，或全新使用
 3. 在 **Livermore → 设置** 中配置模型（可用 Cursor 订阅，或 DeepSeek 等 API Key）
 4. 需要持仓行情时，本机启动并登录 Futu OpenD

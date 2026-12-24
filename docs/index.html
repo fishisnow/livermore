@@ -39,9 +39,10 @@
         <h1 id="hero-title">把投资研究<br>做成<span>日常。</span></h1>
         <p class="hero-description">在自己的电脑上聊持仓、追踪主题、定时读市场。每天的行情、证据和报告，都能随时回看。</p>
         <div class="actions">
-          <a class="button button-primary" href="#start">开始使用 <span aria-hidden="true">↘</span></a>
+          <a class="button button-primary" href="https://github.com/fishisnow/livermore/releases/download/v0.1.0/Livermore-0.1.0-arm64.dmg" aria-describedby="download-platform">下载 macOS 安装包 <span aria-hidden="true">↓</span></a>
           <a class="button button-text" href="#workspace">看看工作台 <span aria-hidden="true">↓</span></a>
         </div>
+        <p class="download-platform" id="download-platform">Apple 芯片 · macOS 14+</p>
       </div>
 
       <figure class="market-preview">
@@ -71,20 +72,62 @@
           <h2 id="workspace-title">研究工作台</h2>
           <p>从市场异动出发，追问原因、跟踪证据，再把值得持续关注的问题设为定时任务。</p>
         </div>
-        <div class="workspace-grid" data-gallery>
-          <ul class="feature-list" aria-label="功能截图">
-            <li><a href="./images/chat.png" data-preview aria-current="true"><strong>研究对话</strong><span>用行情、新闻和资金流追问市场与持仓。</span></a></li>
-            <li><a href="./images/charts.png" data-preview><strong>市场图表</strong><span>浏览涨跌家数、市场情绪和行业全景。</span></a></li>
-            <li><a href="./images/portfolio.png" data-preview><strong>持仓巡检</strong><span>查看盈亏、资金流与需要人工复核的风险。</span></a></li>
-            <li><a href="./images/radar.png" data-preview><strong>主题雷达</strong><span>持续跟踪投资主题的叙事、预期和新证据。</span></a></li>
-            <li><a href="./images/tasks.png" data-preview><strong>定时研究</strong><span>安排市场简报、产业链日报和自定义任务。</span></a></li>
-          </ul>
-          <figure class="workspace-preview">
-            <a class="preview-image" href="./images/chat.png" aria-label="打开研究对话原图">
-              <img src="./images/chat.png" width="1600" height="1040" loading="lazy" decoding="async" alt="Livermore 研究对话界面">
-            </a>
-            <figcaption><span aria-live="polite">研究对话</span><a class="preview-open" href="./images/chat.png" aria-label="查看研究对话原图">查看原图 <span aria-hidden="true">↗</span></a></figcaption>
-          </figure>
+        <div class="feature-carousel" data-carousel>
+          <div class="carousel-controls" aria-label="轮播控制" role="group" hidden>
+            <button type="button" data-step="-1" aria-label="上一项功能" aria-controls="feature-slides">←</button>
+            <output class="carousel-count" aria-live="polite"></output>
+            <button type="button" data-step="1" aria-label="下一项功能" aria-controls="feature-slides">→</button>
+          </div>
+          <div class="carousel-track" id="feature-slides" role="region" aria-label="工作台功能轮播" tabindex="0">
+            <article class="feature-slide" aria-labelledby="feature-chat">
+              <div class="feature-copy">
+                <h3 id="feature-chat">研究对话</h3>
+                <p>用行情、新闻和资金流追问市场与持仓。打开本地历史会话，可以接着之前的研究继续问。</p>
+                <a href="./images/chat.png" aria-label="查看研究对话原图">查看原图 <span aria-hidden="true">↗</span></a>
+              </div>
+              <img src="./images/chat.png" width="1600" height="1040" loading="lazy" decoding="async" alt="Livermore 研究对话与历史会话">
+            </article>
+            <article class="feature-slide" aria-labelledby="feature-charts">
+              <div class="feature-copy">
+                <h3 id="feature-charts">市场图表</h3>
+                <p>浏览涨跌家数、市场情绪和行业全景，查看市场变化来自哪些板块。</p>
+                <a href="./images/charts.png" aria-label="查看市场图表原图">查看原图 <span aria-hidden="true">↗</span></a>
+              </div>
+              <img src="./images/charts.png" width="1600" height="1040" loading="lazy" decoding="async" alt="Livermore 市场图表界面">
+            </article>
+            <article class="feature-slide" aria-labelledby="feature-portfolio">
+              <div class="feature-copy">
+                <h3 id="feature-portfolio">持仓巡检</h3>
+                <p>查看持仓盈亏、资金流和分时走势，集中复核定时巡检发现的风险。</p>
+                <a href="./images/portfolio.png" aria-label="查看持仓巡检原图">查看原图 <span aria-hidden="true">↗</span></a>
+              </div>
+              <img src="./images/portfolio.png" width="1600" height="1040" loading="lazy" decoding="async" alt="Livermore 持仓看板与风险状态">
+            </article>
+            <article class="feature-slide" aria-labelledby="feature-radar">
+              <div class="feature-copy">
+                <h3 id="feature-radar">主题雷达</h3>
+                <p>持续追踪投资主题，回看市场叙事和预期如何变化，以及每次变化背后的新证据。</p>
+                <a href="./images/radar.png" aria-label="查看主题雷达原图">查看原图 <span aria-hidden="true">↗</span></a>
+              </div>
+              <img src="./images/radar.png" width="1600" height="1040" loading="lazy" decoding="async" alt="Livermore 主题列表与叙事变化记录">
+            </article>
+            <article class="feature-slide" aria-labelledby="feature-political-risk">
+              <div class="feature-copy">
+                <h3 id="feature-political-risk">政治风险预警</h3>
+                <p>跟踪政策和政治事件的关键节点。关联 Polymarket 后，可结合隐含概率走势、最新研判和潜在资产影响查看事件变化。</p>
+                <a href="./images/political-risk.png" aria-label="查看政治风险预警示例原图">查看示例原图 <span aria-hidden="true">↗</span></a>
+              </div>
+              <img src="./images/political-risk.png" width="1600" height="1040" loading="lazy" decoding="async" alt="政治风险预警界面示例，显示政策进程、隐含概率走势和资产影响">
+            </article>
+            <article class="feature-slide" aria-labelledby="feature-tasks">
+              <div class="feature-copy">
+                <h3 id="feature-tasks">定时研究</h3>
+                <p>安排市场简报、产业链日报和自定义研究任务，按时间查看每次运行留下的报告与记录。</p>
+                <a href="./images/tasks.png" aria-label="查看定时研究原图">查看原图 <span aria-hidden="true">↗</span></a>
+              </div>
+              <img src="./images/tasks.png" width="1600" height="1040" loading="lazy" decoding="async" alt="Livermore 定时研究任务与运行记录">
+            </article>
+          </div>
         </div>
       </div>
     </section>
@@ -107,13 +150,10 @@
       </div>
       <div class="install-grid">
         <article class="install-card">
-          <div class="install-heading"><h3>macOS 桌面版</h3><span>macOS 14+</span></div>
-          <p>构建并安装 Livermore.app。构建需要 Node.js 22.19+ 和 Xcode Command Line Tools。</p>
-          <pre><code>git clone https://github.com/fishisnow/livermore.git
-cd livermore
-npm ci
-npm run desktop:update</code></pre>
-          <a href="https://github.com/fishisnow/livermore/blob/main/docs/MACOS.md">查看桌面版安装说明 <span aria-hidden="true">↗</span></a>
+          <div class="install-heading"><h3>macOS 桌面版</h3><span>Apple 芯片 · macOS 14+</span></div>
+          <p>打开 DMG，将 Livermore 拖入「应用程序」。安装包尚未经过 Apple 公证，首次打开可能需要在系统设置中确认。</p>
+          <a class="button button-primary" href="https://github.com/fishisnow/livermore/releases/download/v0.1.0/Livermore-0.1.0-arm64.dmg">下载 v0.1.0（DMG） <span aria-hidden="true">↓</span></a>
+          <a href="https://github.com/fishisnow/livermore/blob/main/docs/MACOS.md">查看首次打开与源码构建说明 <span aria-hidden="true">↗</span></a>
         </article>
         <article class="install-card">
           <div class="install-heading"><h3>命令行 / Web</h3><span>Node.js 22.19+</span></div>
