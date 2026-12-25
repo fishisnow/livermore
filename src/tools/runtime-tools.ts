@@ -3,6 +3,7 @@ import { readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "@sinclair/typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import type { AppConfig } from "../config.js";
 import {
   futuKlineScriptPath,
@@ -14,7 +15,7 @@ import {
 } from "../market/futu-client.js";
 import { queryEastmoneyMainFundFlow, queryEastmoneyMainFundFlowRank } from "../market/eastmoney-fund-flow.js";
 import { queryHkSouthboundFlow } from "../market/futu-southbound.js";
-import { runFutuCli } from "../market/futu-cli.js";
+import { futuCliMaxArgumentLength, runFutuCli } from "../market/futu-cli.js";
 import { fetchFutuSkillContent } from "../market/futu-skill-content.js";
 import { isMainlandSecurity, normalizeSecurityCode } from "../market/normalized-market.js";
 import { projectRoot, projectSkillsDirectory, reportsDirectory, resourceRoot } from "../project-paths.js";
@@ -69,10 +70,10 @@ const skillParameters = Type.Object({
 });
 
 const futuCliParameters = Type.Object({
-  args: Type.Array(Type.String({ minLength: 1, maxLength: 200 }), {
+  args: Type.Array(Type.String({ minLength: 1, maxLength: futuCliMaxArgumentLength }), {
     minItems: 1,
     maxItems: 40,
-    description: "Read-only futu CLI arguments, for example [\"quote\", \"HK.00700\", \"--format\", \"json\"].",
+    description: "Read-only futu CLI arguments. For stock-screen, pass each JSON filter, retrieve or sort value as one argument after its flag.",
   }),
 });
 
@@ -402,8 +403,9 @@ export async function listSkillDescriptors(
   const files = await findSkillFiles(root);
   const descriptors = await Promise.all(files.map(async (file) => {
     const content = await readFile(file, "utf8");
-    const name = frontmatter(content, "name") || path.basename(path.dirname(file));
-    const description = frontmatter(content, "description") || firstParagraph(content);
+    const metadata = skillMetadata(content);
+    const name = skillField(metadata.name) || path.basename(path.dirname(file));
+    const description = skillField(metadata.description) || firstParagraph(content);
     return {
       name,
       description: description.slice(0, 500),
@@ -416,7 +418,7 @@ export async function listSkillDescriptors(
     const bundledPath = path.join(resourceRoot, location, "SKILL.md");
     if (existsSync(bundledPath)) {
       const content = await readFile(bundledPath, "utf8");
-      descriptors.push({ name: "investment-analysis", description: frontmatter(content, "description"), path: bundledPath, location });
+      descriptors.push({ name: "investment-analysis", description: skillField(skillMetadata(content).description), path: bundledPath, location });
     }
   }
   const value = [...new Map(descriptors.map((skill) => [skill.name, skill])).values()]
@@ -453,9 +455,16 @@ async function readLocalReport(filename: string): Promise<string> {
   return stripReportChartMarkers(await readFile(resolvedFile, "utf8")).slice(0, 50_000);
 }
 
-function frontmatter(content: string, key: string): string {
-  const match = content.match(new RegExp(`^${key}:\\s*(.+)$`, "m"));
-  return match?.[1]?.trim().replace(/^['"]|['"]$/g, "") ?? "";
+function skillMetadata(content: string): Record<string, unknown> {
+  try {
+    return parseFrontmatter(content).frontmatter;
+  } catch {
+    return {};
+  }
+}
+
+function skillField(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
 }
 
 function firstParagraph(content: string): string {

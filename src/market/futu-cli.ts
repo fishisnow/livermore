@@ -58,6 +58,9 @@ const BLOCKED_COMMANDS = new Set([
   "config",
 ]);
 
+export const futuCliMaxArgumentLength = 4_096;
+const stockScreenJsonFlags = new Set(["--screen-queries", "--retrieve-queries", "--sort", "--sorts"]);
+
 export function resolveFutuCliPath(env: NodeJS.ProcessEnv = process.env): string {
   const fromEnv = env.FUTU_CLI?.trim();
   if (fromEnv) return fromEnv;
@@ -76,6 +79,12 @@ export function assertReadOnlyFutuArgs(args: string[]): string[] {
   }
   if (command !== "auth" && !READ_ONLY_COMMANDS.has(command)) {
     throw new Error(`不支持的 futu 子命令：${command}`);
+  }
+  for (const [index, item] of cleaned.entries()) {
+    const isScreenJson = command === "stock-screen" && stockScreenJsonFlags.has(cleaned[index - 1] ?? "");
+    if (item.length > (isScreenJson ? futuCliMaxArgumentLength : 200)) {
+      throw new Error("futu 参数过长。stock-screen 的 JSON 值应作为对应标志后的单独参数。");
+    }
   }
   if (command === "watchlist") {
     const actionIndex = cleaned.findIndex((item) => item === "--action" || item.startsWith("--action="));

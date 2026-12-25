@@ -158,7 +158,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     });
   } else if (request.method === "GET" && url.pathname === "/api/dashboard") {
     const capabilities = await capabilitySnapshot();
-    const runs = database.listRuns(30);
+    database.reconcileInterruptedRuns();
     sendJson(response, 200, {
       agent: {
         provider: config.provider,
@@ -173,11 +173,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         const settings = getTaskSettings(database, task, config.timezone);
         const taskRuns = database.listRuns(30, task);
         return { task, title: titleForTask(database, task), custom: !isBuiltinTaskName(task), schedule: scheduleDescription(settings), enabled: settings.enabled,
-          latest: taskRuns[0] ?? null,
-          running: taskRuns.find((run) => run.status === "running") ?? null,
+          latest: taskRuns.find((run) => run.status !== "running") ?? null,
+          running: database.getActiveTaskRun(task) ?? null,
           runs: taskRuns.slice(0, 12) };
       }),
-      recentRuns: runs.slice(0, 12),
+      recentRuns: database.listRuns(12),
     });
   } else if (request.method === "GET" && url.pathname === "/api/tasks/template") {
     sendJson(response, 200, { ...defaultTaskSettings("custom-draft", config.timezone), task: null, title: "", custom: true, modes: ["research"], defaultPrompt: defaultTaskPrompt("custom-draft"), schedulerEnabled: config.taskSchedulerEnabled });
@@ -302,6 +302,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     sendJson(response, 200, { deleted: true });
   } else if (request.method === "GET" && url.pathname.startsWith("/api/runs/")) {
     const id = decodeURIComponent(url.pathname.slice("/api/runs/".length));
+    database.reconcileInterruptedRuns();
     const run = database.getRun(id);
     if (!run) return sendJson(response, 404, { error: "Run not found." });
     const markdown = run.reportPath ? await safeReadReport(run.reportPath) : null;
@@ -316,6 +317,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const task = url.pathname.slice("/api/tasks/".length, -"/run".length) as TaskName;
     if (!isTaskName(task, database)) {
       return sendJson(response, 404, { error: "Unknown task." });
+    }
+    if (database.getActiveTaskRun(task)) {
+      return sendJson(response, 409, { error: "任务正在运行。" });
     }
     spawnTask(task);
     sendJson(response, 202, { accepted: true, task });

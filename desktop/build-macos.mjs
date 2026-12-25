@@ -85,9 +85,13 @@ await mkdir(release, { recursive: true });
 const appDirectory = path.join(release, 'macos.noindex');
 await mkdir(appDirectory, { recursive: true });
 const outputApp = path.join(appDirectory, 'Livermore.app');
-try {
-  await rename(outputApp, path.join(appDirectory, `Livermore-previous-${Date.now()}.app`));
-} catch (error) { if (error.code !== 'ENOENT') throw error; }
+if (process.argv.includes('--replace')) {
+  await rm(outputApp, { recursive: true, force: true });
+} else {
+  try {
+    await rename(outputApp, path.join(appDirectory, `Livermore-previous-${Date.now()}.app`));
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
 await rename(app, outputApp);
 if (!process.argv.includes('--app-only')) {
   const imageRoot = path.join(staging, 'image');

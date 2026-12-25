@@ -93,7 +93,7 @@ Livermore 使用 Pi 1.5.0 加载社区扩展 `@rahularya01/pi-cursor@1.4.39`，�
 npm run desktop:update
 ```
 
-会退出正在运行的应用，打包后覆盖 `/Applications/Livermore.app` 并重新打开。默认只构建 `.app`；需要 DMG 时执行 `npm run desktop:update -- --dmg`，只打包不打开时加 `--no-open`。
+会退出正在运行的应用，删除 `release/macos.noindex` 中的历史旧包，打包后只保留最新的 `Livermore.app`，覆盖 `/Applications/Livermore.app` 并重新打开。默认只构建 `.app`；需要 DMG 时执行 `npm run desktop:update -- --dmg`，只打包不打开时加 `--no-open`。
 
 也可以只构建：
 
@@ -101,7 +101,7 @@ npm run desktop:update
 npm run desktop:build
 ```
 
-生成 `release/macos.noindex/Livermore.app` 和 `release/` 下对应架构的 DMG。构建目录和归档目录使用 `.noindex` 后缀，避免临时应用和旧版应用进入 Spotlight；打包完成会清理本次临时目录。仅构建应用时可用 `npm run desktop:build -- --app-only`。每次构建使用隔离目录，旧构建会在 `.noindex` 目录中归档，正式安装入口为 `/Applications/Livermore.app`。
+生成 `release/macos.noindex/Livermore.app` 和 `release/` 下对应架构的 DMG。构建目录和归档目录使用 `.noindex` 后缀，避免临时应用和旧版应用进入 Spotlight；打包完成会清理本次临时目录。仅构建应用时可用 `npm run desktop:build -- --app-only`。`desktop:build` 仍会把上一份构建归档为 `Livermore-previous-*.app`；本地更新请用 `desktop:update`，它会清掉这些旧包并只保留最新应用。正式安装入口为 `/Applications/Livermore.app`。
 
 ```bash
 npm run desktop:verify

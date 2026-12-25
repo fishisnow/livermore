@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { access, rm } from "node:fs/promises";
+import { access, readdir, rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -8,15 +8,33 @@ import { fileURLToPath } from "node:url";
 if (process.platform !== "darwin") throw new Error("本地更新只支持 macOS。");
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const builtApp = path.join(root, "release", "macos.noindex", "Livermore.app");
+const appDirectory = path.join(root, "release", "macos.noindex");
+const builtApp = path.join(appDirectory, "Livermore.app");
 const installedApp = "/Applications/Livermore.app";
 const withDmg = process.argv.includes("--dmg");
 const skipOpen = process.argv.includes("--no-open");
+const previousAppPattern = /^Livermore-previous-\d+\.app$/;
 
 function run(command, args) {
   const result = spawnSync(command, args, { cwd: root, stdio: "inherit" });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${path.basename(command)} 执行失败 (${result.status})`);
+}
+
+async function removePreviousApps() {
+  let entries = [];
+  try {
+    entries = await readdir(appDirectory);
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  const previousApps = entries.filter((name) => previousAppPattern.test(name));
+  if (previousApps.length === 0) return;
+  console.log(`正在删除 ${previousApps.length} 个历史旧包…`);
+  for (const name of previousApps) {
+    await rm(path.join(appDirectory, name), { recursive: true, force: true });
+  }
 }
 
 function runningLivermore() {
@@ -31,13 +49,17 @@ if (runningLivermore()) {
   await delay(500);
 }
 
+await removePreviousApps();
+
 console.log(withDmg ? "正在打包 Livermore.app 与 DMG…" : "正在打包 Livermore.app…");
 run(process.execPath, [
   path.join(root, "desktop", "build-macos.mjs"),
+  "--replace",
   ...(withDmg ? [] : ["--app-only"]),
 ]);
 
 await access(builtApp);
+await removePreviousApps();
 console.log("正在安装到 /Applications/Livermore.app…");
 await rm(installedApp, { recursive: true, force: true });
 run("/usr/bin/ditto", [builtApp, installedApp]);

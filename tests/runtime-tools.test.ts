@@ -118,11 +118,27 @@ describe("interactive Agent runtime tools", () => {
         "",
         "# Market query",
       ].join("\n"));
+      const sentimentDirectory = path.join(root, "sentiment");
+      await mkdir(sentimentDirectory);
+      await writeFile(path.join(sentimentDirectory, "SKILL.md"), [
+        "---",
+        "name: futu-comment-sentiment",
+        "description: >-",
+        "  Summarizes bullish and bearish sentiment",
+        "  from Futu community posts.",
+        "metadata:",
+        "  author: Futu",
+        "---",
+      ].join("\n"));
       const skills = await listSkillDescriptors(true, root);
-      expect(skills).toHaveLength(1);
+      expect(skills).toHaveLength(2);
       expect(skills[0]).toMatchObject({
         name: "demo-skill",
         description: "Query structured market data.",
+      });
+      expect(skills[1]).toMatchObject({
+        name: "futu-comment-sentiment",
+        description: "Summarizes bullish and bearish sentiment from Futu community posts.",
       });
     } finally {
       await rm(root, { recursive: true, force: true });

@@ -16,4 +16,16 @@ describe("read-only Futu CLI guard", () => {
     expect(() => assertReadOnlyFutuArgs(["auth", "login"])).toThrow(/只读/);
     expect(() => assertReadOnlyFutuArgs(["watchlist", "--action", "add", "US.AAPL"])).toThrow(/自选股/);
   });
+
+  it("accepts an intact stock screen filter with all three selection criteria", () => {
+    const queries = JSON.stringify([
+      { simple_field_query: { simple_field: 1, screen_value_list: [3] } },
+      { simple_property_query: { property: { name: 2301 }, lower: { value: 50_000_000_000_000, includes: false } } },
+      { cumulative_property_query: { property: { name: 3102, days: 1 }, lower: { value: 3000, includes: false } } },
+      { indicator_positional_query: { position: 1, period: 11, first_indicator: 71, first_indicator_name: 71, period_type: 11, first_indicator_params: [5], intervals: [{ lower: { value: 15000, includes: false } }] } },
+    ]);
+    expect(queries.length).toBeGreaterThan(200);
+    expect(assertReadOnlyFutuArgs(["stock-screen", "--screen-queries", queries])[2]).toBe(queries);
+    expect(() => assertReadOnlyFutuArgs(["quote", queries])).toThrow(/过长/);
+  });
 });

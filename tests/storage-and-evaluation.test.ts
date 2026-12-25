@@ -55,6 +55,28 @@ describe("task run ledger", () => {
     expect(database.startRun({ ...input, force: true })).toBeTypeOf("string");
     database.close();
   });
+
+  it("recovers abandoned runs without changing a new or locked run", () => {
+    const database = new InvestmentDatabase(":memory:");
+    const custom = "custom-stock-screen";
+    const scheduledAt = new Date().toISOString();
+    const abandoned = database.startRun({ task: "ai-industry-chain", mode: "close", scheduledAt, idempotencyKey: "old-ai" });
+    const expired = database.startRun({ task: "market-briefing", mode: "close", scheduledAt, idempotencyKey: "old-market" });
+    const active = database.startRun({ task: custom, mode: "research", scheduledAt, idempotencyKey: "stock-screen" });
+    expect(database.acquireTaskLock("market-briefing", expired, 5_000)).toBe(true);
+    expect(database.acquireTaskLock(custom, active)).toBe(true);
+    expect(database.getActiveTaskRun(custom)?.id).toBe(active);
+    expect(database.getActiveTaskRun("ai-industry-chain")).toBeUndefined();
+    database.reconcileInterruptedRuns();
+    expect(database.getRun(abandoned)?.status).toBe("running");
+
+    database.reconcileInterruptedRuns(new Date(Date.now() + 31_000));
+    expect(database.getRun(abandoned)).toMatchObject({ status: "interrupted", durationMs: null, finishedAt: null });
+    expect(database.getRun(expired)?.status).toBe("interrupted");
+    expect(database.getRun(active)?.status).toBe("running");
+    expect(database.startRun({ task: "ai-industry-chain", mode: "close", scheduledAt, idempotencyKey: "old-ai" })).not.toBe(abandoned);
+    database.close();
+  });
 });
 
 describe("briefing evaluation", () => {

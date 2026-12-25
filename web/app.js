@@ -6,11 +6,14 @@ import { createChatChart, refreshChatChartTheme } from "./chat-chart.js";
 
 bindRadar((message) => showToast(message));
 
+const taskMarkup = new WeakMap();
+
 const state = {
   sessionId: localStorage.getItem("livermore.sessionId") || "",
   sending: false,
   chatAbort: null,
   dashboard: null,
+  dashboardRequest: 0,
   positions: [],
   trends: null,
   trendSymbol: "",
@@ -24,6 +27,7 @@ const state = {
   taskConfig: null,
   taskConfigDirty: false,
   selectedTask: null,
+  pendingTaskRuns: new Map(),
   chats: [],
   chatQuery: "",
   switchingChat: false,
@@ -414,8 +418,28 @@ document.querySelector("#new-session").addEventListener("click", newConversation
 document.querySelector("#sidebar-new").addEventListener("click", newConversation);
 
 document.querySelector("#refresh").addEventListener("click", loadDashboard);
-document.querySelector("#refresh-tasks").addEventListener("click", loadDashboard);
+document.querySelector("#refresh-tasks").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try { await loadDashboard(); } finally { button.disabled = false; }
+});
 document.querySelector("#new-research-task").addEventListener("click", openNewTaskConfig);
+elements.tasks.addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.dataset.runTask) { void runTask(button.dataset.runTask); return; }
+  if (button.dataset.editTask) { void openTaskConfig(button.dataset.editTask); return; }
+  if (!button.dataset.selectTask) return;
+  state.selectedTask = state.selectedTask === button.dataset.selectTask ? null : button.dataset.selectTask;
+  renderDashboard(state.dashboard);
+  if (state.selectedTask && matchMedia("(max-width: 1030px)").matches) {
+    document.querySelector("#task-history").scrollIntoView({ block: "nearest" });
+  }
+});
+elements.recentRuns.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-run-id]");
+  if (button) void openRun(button.dataset.runId);
+});
 document.querySelector("#delete-custom-task").addEventListener("click", deleteCustomTask);
 document.querySelector("#more-chats").addEventListener("click", () => loadChatHistory(true));
 document.querySelector("#history-search-toggle").addEventListener("click", () => {
@@ -483,8 +507,12 @@ elements.taskConfigDialog.addEventListener("cancel", (event) => { event.preventD
 document.querySelector("#add-task-time").addEventListener("click", () => { appendTaskTime("09:00", state.taskConfig?.modes[0]); state.taskConfigDirty = true; });
 document.querySelector("#reset-task-prompt").addEventListener("click", () => { if (state.taskConfig && confirm("恢复默认 Prompt？当前未保存的 Prompt 将被替换。")) { document.querySelector("#task-prompt").value = state.taskConfig.defaultPrompt; state.taskConfigDirty = true; } });
 document.querySelector("#view-all-runs").addEventListener("click", () => {
+  const task = state.selectedTask;
   state.selectedTask = null;
-  if (state.dashboard) renderDashboard(state.dashboard);
+  if (state.dashboard) {
+    renderDashboard(state.dashboard);
+    elements.tasks.querySelector(`[data-select-task="${CSS.escape(task)}"]`)?.focus();
+  }
 });
 document.querySelector("#close-dialog").addEventListener("click", () => elements.dialog.close());
 elements.dialog.addEventListener("close", () => {
@@ -580,17 +608,25 @@ restoreConversation();
 setInterval(loadDashboard, 12_000);
 
 async function loadDashboard() {
+  const request = ++state.dashboardRequest;
+  const errorLabel = document.querySelector("#task-load-error");
   try {
     const response = await fetch("/api/dashboard");
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    state.dashboard = await response.json();
-    renderDashboard(state.dashboard);
-    await loadNotifications();
-    const { provider, model } = state.dashboard.agent;
+    const data = await response.json();
+    if (request !== state.dashboardRequest) return;
+    state.dashboard = data;
+    renderDashboard(data);
+    errorLabel.hidden = true;
+    const { provider, model } = data.agent;
     elements.systemStatus.textContent = `${provider} · ${model.split("/").filter(Boolean).at(-1)}`;
     elements.systemStatus.title = `${provider} / ${model}`;
     document.body.dataset.connection = "ready";
+    await loadNotifications();
   } catch (error) {
+    if (request !== state.dashboardRequest) return;
+    errorLabel.textContent = state.dashboard ? "刷新失败，当前显示上一次读取的记录。" : "读取任务失败，请点击刷新重试。";
+    errorLabel.hidden = false;
     document.body.dataset.connection = "error";
     elements.systemStatus.textContent = "本地服务连接异常";
     console.error(error);
@@ -1786,68 +1822,78 @@ function equityMeanPath(points, x, y) {
   return path;
 }
 
+function updateTaskList(element, markup) {
+  if (taskMarkup.get(element) === markup) return;
+  const focused = document.activeElement;
+  const key = element.contains(focused) && Object.keys(focused.dataset).find((name) => focused.dataset[name]);
+  element.innerHTML = markup;
+  taskMarkup.set(element, markup);
+  if (key) {
+    const buttons = [...element.querySelectorAll("button:not(:disabled)")];
+    (buttons.find((button) => button.dataset[key] === focused.dataset[key])
+      ?? buttons.find((button) => button.dataset.selectTask === focused.dataset[key]))?.focus({ preventScroll: true });
+  }
+}
+
 function renderDashboard(data) {
   if (state.selectedTask && !data.tasks.some((task) => task.task === state.selectedTask)) state.selectedTask = null;
   const selectedTask = data.tasks.find((task) => task.task === state.selectedTask) ?? null;
+  const runningCount = data.tasks.filter((task) => task.running).length;
+  const liveCount = document.querySelector("#task-live-count");
+  const liveLabel = runningCount ? `${runningCount} 项运行中` : "";
+  if (liveCount.textContent !== liveLabel) liveCount.textContent = liveLabel;
+  liveCount.hidden = runningCount === 0;
   document.querySelector("#nav-task-count").textContent = String(data.tasks.length);
   document.querySelector("[data-view-target='tasks']").title = `定时任务 · ${data.tasks.length}`;
-  document.querySelector("#recent-runs-label").textContent = selectedTask ? `最近运行 · ${selectedTask.title}` : "最近运行";
+  document.querySelector("#recent-runs-label").textContent = selectedTask ? `${selectedTask.title} · 运行记录` : "最近运行";
   document.querySelector("#view-all-runs").hidden = !selectedTask;
   elements.traceLink.href = data.agent.phoenixUrl;
   setRadarPhoenixUrl(data.agent.phoenixUrl);
-  elements.tasks.innerHTML = data.tasks.map((task) => {
+
+  updateTaskList(elements.tasks, data.tasks.map((task) => {
+    const pending = state.pendingTaskRuns.get(task.task);
+    if (pending && (task.running || (task.latest && task.latest.id !== pending.previousId))) {
+      state.pendingTaskRuns.delete(task.task);
+    }
+    const starting = state.pendingTaskRuns.has(task.task);
     const run = task.running || task.latest;
-    const status = run?.status || "idle";
+    const status = task.running ? "running" : starting ? "starting" : run?.status || "idle";
     const selected = task.task === state.selectedTask;
+    const id = escapeHtml(task.task);
+    const timestamp = run ? formatDate(run.startedAt) : null;
+    const scheduleParts = task.schedule.split(" · ");
+    const timezone = scheduleParts.pop();
+    const schedule = scheduleParts.join(" · ");
     return `
-      <article class="task-card ${escapeHtml(status)} ${selected ? "selected" : ""}" data-select-task="${escapeHtml(task.task)}">
+      <article class="task-card ${escapeHtml(status)} ${selected ? "selected" : ""}">
         <div class="task-title-row">
-          <button class="task-title-button" type="button">${escapeHtml(task.title)}</button>
+          <button class="task-title-button" data-select-task="${id}" type="button" aria-pressed="${selected}" aria-controls="task-history" title="查看运行记录">${escapeHtml(task.title)}</button>
           <span class="task-status ${escapeHtml(status)}">${statusLabel(status)}</span>
         </div>
-        <p class="task-schedule">${escapeHtml(task.schedule)}</p>
-        <div class="task-facts">
-          <span>${run ? task.custom ? `${run.sourceCount} 次工具调用` : task.task === "portfolio-risk-check" ? `${run.sourceCount} 持仓` : `${run.sourceCount} 来源` : "尚无运行"}</span>
-          <span>${run?.durationMs != null ? formatDuration(run.durationMs) : "—"}</span>
-          <span>${run ? task.task === "portfolio-risk-check" ? `${run.warningCount} 风险` : `${run.inputTokens + run.outputTokens} tok` : "—"}</span>
-        </div>
+        <p class="task-schedule"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>${escapeHtml(schedule)}</span><small>${escapeHtml(timezone)}</small></p>
+        <div class="task-facts">${timestamp ? `<span>${task.running ? "开始于" : "上次运行"} <time datetime="${escapeHtml(run.startedAt)}">${escapeHtml(timestamp)}</time></span>` : ""}${run?.durationMs != null ? `<span>${formatDuration(run.durationMs)}</span>` : ""}</div>
         <div class="task-actions">
-          <button class="run-now" data-run-task="${escapeHtml(task.task)}">立即运行</button>
-          <button class="edit-task" data-edit-task="${escapeHtml(task.task)}" type="button">Prompt 与定时 ↗</button>
+          <button class="run-now" data-run-task="${id}" type="button" ${task.running || starting ? "disabled" : ""}>立即运行</button>
+          <button class="edit-task" data-edit-task="${id}" type="button">配置</button>
         </div>
       </article>`;
-  }).join("");
+  }).join("") || '<p class="task-empty">还没有研究任务。</p>');
 
-  elements.tasks.querySelectorAll("[data-select-task]").forEach((card) => {
-    card.addEventListener("click", (event) => {
-      const button = event.target.closest("button");
-      if (button && !button.classList.contains("task-title-button")) return;
-      state.selectedTask = card.dataset.selectTask;
-      renderDashboard(data);
-    });
-  });
-  elements.tasks.querySelectorAll("[data-run-task]").forEach((button) => {
-    button.addEventListener("click", () => runTask(button.dataset.runTask, button));
-  });
-  elements.tasks.querySelectorAll("[data-edit-task]").forEach((button) => button.addEventListener("click", () => openTaskConfig(button.dataset.editTask)));
-
-  const visibleRuns = selectedTask
-    ? (selectedTask.runs ?? data.recentRuns.filter((run) => run.task === selectedTask.task))
-    : data.recentRuns;
-  elements.recentRuns.innerHTML = visibleRuns.length ? visibleRuns.map((run) => `
-    <button class="run-row" type="button" data-run-id="${escapeHtml(run.id)}">
-      <span class="run-state ${escapeHtml(run.status)}"></span>
+  const visibleRuns = selectedTask ? selectedTask.runs ?? [] : data.recentRuns;
+  updateTaskList(elements.recentRuns, visibleRuns.length ? visibleRuns.map((run) => `
+    <button class="run-row ${escapeHtml(run.status)}" type="button" data-run-id="${escapeHtml(run.id)}">
+      <span class="run-state ${escapeHtml(run.status)}" aria-hidden="true"></span>
       <span class="run-name">
-        ${escapeHtml(taskShortName(run.task))} · ${escapeHtml(modeLabel(run.mode))}
-        <small>${escapeHtml(run.id.slice(0, 8))} · ${formatDate(run.startedAt)}</small>
+        <strong>${escapeHtml(taskShortName(run.task))}</strong>
+        <small><time datetime="${escapeHtml(run.startedAt)}">${escapeHtml(formatDate(run.startedAt))}</time><span>${escapeHtml(modeLabel(run.mode))}</span></small>
       </span>
-      <span class="run-duration">${run.durationMs == null ? "…" : formatDuration(run.durationMs)}</span>
+      <span class="run-meta">
+        <span class="task-status ${escapeHtml(run.status)}">${statusLabel(run.status)}</span>
+        ${run.durationMs != null ? `<span class="run-duration">${formatDuration(run.durationMs)}</span>` : ""}
+      </span>
+      <span class="run-open-arrow" aria-hidden="true">›</span>
     </button>
-  `).join("") : `<p class="task-schedule">${selectedTask ? "这条任务还没有运行记录。" : "任务运行后会出现在这里。"}</p>`;
-
-  elements.recentRuns.querySelectorAll("[data-run-id]").forEach((button) => {
-    button.addEventListener("click", () => openRun(button.dataset.runId));
-  });
+  `).join("") : '<p class="task-empty">任务运行后，记录会出现在这里。</p>');
 
   const capabilities = [
     ["Pi 对话", true],
@@ -3504,21 +3550,33 @@ elements.messages.addEventListener("keydown", (event) => {
   }
 });
 
-async function runTask(task, button) {
-  button.disabled = true;
-  button.textContent = "已触发";
+async function runTask(task) {
+  const current = state.dashboard?.tasks.find((item) => item.task === task);
+  if (!current || current.running || state.pendingTaskRuns.has(task)) return;
+  const pending = { previousId: current.latest?.id };
+  state.pendingTaskRuns.set(task, pending);
+  renderDashboard(state.dashboard);
   try {
     const response = await fetch(`/api/tasks/${encodeURIComponent(task)}/run`, { method: "POST" });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    showToast(`${taskShortName(task)}已开始运行`);
-    setTimeout(loadDashboard, 1000);
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error || `HTTP ${response.status}`);
+    }
+    showToast(`已提交「${taskShortName(task)}」`);
+    setTimeout(loadDashboard, 750);
+    setTimeout(async () => {
+      if (state.pendingTaskRuns.get(task) !== pending) return;
+      await loadDashboard();
+      if (state.pendingTaskRuns.get(task) !== pending) return;
+      state.pendingTaskRuns.delete(task);
+      renderDashboard(state.dashboard);
+      showToast(`暂未收到「${taskShortName(task)}」的运行记录，可刷新确认。`);
+    }, 12_000);
   } catch (error) {
+    state.pendingTaskRuns.delete(task);
+    renderDashboard(state.dashboard);
     showToast(`任务启动失败：${error.message}`);
-  } finally {
-    setTimeout(() => {
-      button.disabled = false;
-      button.textContent = "立即运行";
-    }, 1500);
+    void loadDashboard();
   }
 }
 
@@ -3560,7 +3618,7 @@ async function openRun(id) {
     } else {
       elements.dialogReport.innerHTML = run.report
         ? renderReportMarkdown(run.report)
-        : `<p>${escapeHtml(run.errorMessage || "本次运行没有报告。")}</p>`;
+        : `<p>${escapeHtml(run.errorMessage || (run.status === "running" ? "任务正在运行，完成后可查看报告。" : "本次运行没有报告。"))}</p>`;
     }
   } catch (error) {
     elements.dialogTitle.textContent = "任务读取失败";
@@ -3729,7 +3787,7 @@ function scrollMessages() {
 }
 
 function statusLabel(status) {
-  return ({ succeeded: "完成", failed: "失败", running: "运行中", skipped: "跳过", idle: "等待" })[status] || status;
+  return ({ succeeded: "完成", failed: "失败", running: "运行中", skipped: "跳过", interrupted: "已中断", starting: "启动中", idle: "未运行" })[status] || status;
 }
 
 function taskShortName(task) {

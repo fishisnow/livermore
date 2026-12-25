@@ -11,7 +11,7 @@ import { PoliticalRiskStore } from "../political-risk/store.js";
 import { WatchStore } from "../watch/store.js";
 import type { ChatChartBlock } from "../tools/chart-tools.js";
 
-export type RunStatus = "running" | "succeeded" | "failed" | "skipped";
+export type RunStatus = "running" | "succeeded" | "failed" | "skipped" | "interrupted";
 export type BuiltinTaskName = BriefingTask | "portfolio-risk-check";
 export type CustomTaskName = `custom-${string}`;
 export type TaskName = BuiltinTaskName | CustomTaskName;
@@ -207,6 +207,7 @@ export class InvestmentDatabase {
   }
 
   startRun(input: StartRunInput): string {
+    this.reconcileInterruptedRuns();
     if (!input.force) {
       const existing = this.db.prepare(`
         SELECT id FROM task_runs
@@ -276,6 +277,30 @@ export class InvestmentDatabase {
 
   releaseTaskLock(task: TaskName, owner: string): void {
     this.db.prepare("DELETE FROM task_locks WHERE task = ? AND owner = ?").run(task, owner);
+  }
+
+  reconcileInterruptedRuns(now = new Date()): void {
+    // Workers insert the run before taking the lock. Allow that handoff to finish.
+    const startupCutoff = new Date(now.getTime() - 30_000).toISOString();
+    this.db.prepare(`
+      UPDATE task_runs
+      SET status = 'interrupted', error_message = '本次运行中断，未记录完成结果。可重新运行任务。'
+      WHERE status = 'running' AND started_at <= ?
+        AND NOT EXISTS (
+          SELECT 1 FROM task_locks
+          WHERE task_locks.task = task_runs.task AND task_locks.owner = task_runs.id
+            AND task_locks.expires_at > ?
+        )
+    `).run(startupCutoff, now.toISOString());
+  }
+
+  getActiveTaskRun(task: TaskName): RunRecord | undefined {
+    const row = this.db.prepare(`
+      SELECT r.* FROM task_locks l
+      JOIN task_runs r ON r.id = l.owner AND r.task = l.task
+      WHERE l.task = ? AND l.expires_at > ? AND r.status = 'running'
+    `).get(task, new Date().toISOString());
+    return row ? mapRunRecord(row) : undefined;
   }
 
   unseenSources(task: BriefingTask, localDate: string, sources: SourceItem[]): SourceItem[] {
@@ -861,6 +886,7 @@ export class InvestmentDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_task_runs_task_started ON task_runs(task, started_at DESC);
       CREATE INDEX IF NOT EXISTS idx_task_runs_key_status ON task_runs(idempotency_key, status);
+      CREATE INDEX IF NOT EXISTS idx_task_runs_running_started ON task_runs(started_at) WHERE status = 'running';
       CREATE TABLE IF NOT EXISTS task_configurations (
         task TEXT PRIMARY KEY, config_json TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL
       );

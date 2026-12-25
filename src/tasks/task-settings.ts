@@ -127,6 +127,6 @@ export function createCustomResearchTask(database: InvestmentDatabase, input: un
   return { ...getTaskSettings(database, task), title };
 }
 export function scheduleDescription(settings: TaskSettings): string {
-  const days = settings.weekdays.join() === "1,2,3,4,5" ? "工作日" : settings.weekdays.map((day) => ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"][day]).join("、");
+  const days = settings.weekdays.length === 7 ? "每天" : settings.weekdays.join() === "1,2,3,4,5" ? "工作日" : settings.weekdays.map((day) => ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"][day]).join("、");
   return `${settings.enabled ? days : "已暂停 · " + days} ${settings.times.map((item) => item.time).join(" / ")} · ${settings.timezone}`;
 }

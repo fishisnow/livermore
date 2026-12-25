@@ -34,11 +34,14 @@ class ChatChart extends HTMLElement {
   initialize(block) {
     this.block = block;
     this.dataset.chartId = block.id;
+    this.stockBars = block.kind === "bar" && block.rows.length <= 20 &&
+      block.rows.every((row) => /\b(?:SH|SZ|BJ|HK)\.\d{5,6}\b/i.test(row[block.xKey]));
     const figure = chartElement("figure", "chat-chart");
     const caption = chartElement("figcaption", "chat-chart-caption");
     caption.append(chartElement("strong", null, block.title));
     if (block.subtitle) caption.append(chartElement("div", "chat-chart-subtitle", block.subtitle));
     this.plot = chartElement("div", "chat-chart-plot");
+    if (this.stockBars) this.plot.style.height = `${Math.max(256, block.rows.length * 48 + 42)}px`;
     this.plot.setAttribute("role", "img");
     this.plot.setAttribute("aria-label", `${block.kind === "bar" ? "柱状图" : "折线图"}，${block.series.map(({ label }) => label).join("、")}`);
     this.legend = chartElement("ul", "chat-chart-legend");
@@ -55,8 +58,10 @@ class ChatChart extends HTMLElement {
     }
     this.observer = new ResizeObserver(() => {
       if (!this.isConnected || !this.plot.clientWidth) return;
-      if (this.chart) this.chart.resize();
-      else {
+      if (this.chart) {
+        this.chart.resize();
+        if (this.stockBars) this.chart.setOption({ yAxis: { axisLabel: this.stockAxisLabel() } });
+      } else {
         this.chart = window.echarts.init(this.plot, null, { renderer: "svg" });
         this.applyTheme();
       }
@@ -68,6 +73,14 @@ class ChatChart extends HTMLElement {
     this.observer?.disconnect();
     this.chart?.dispose();
     this.chart = null;
+  }
+
+  stockAxisLabel() {
+    const width = Math.min(246, Math.floor(this.plot.clientWidth * 0.48));
+    return {
+      width,
+      formatter: (label) => width < 210 ? label.replace(/\s*([（(].*)$/, "\n$1") : label,
+    };
   }
 
   applyTheme() {
@@ -88,30 +101,35 @@ class ChatChart extends HTMLElement {
       const swatch = chartElement("span", "chat-chart-swatch");
       swatch.style.borderColor = colors[index];
       swatch.style.borderTopStyle = isBar ? "solid" : strokes[index];
-      item.append(swatch, document.createTextNode(label));
+      swatch.setAttribute("aria-hidden", "true");
+      item.append(swatch, chartElement("span", "chat-chart-legend-label", label));
       return item;
     }));
 
     const muted = token("--muted");
     const tick = { color: muted, fontSize: 11, hideOverlap: true };
     const { rows, xKey, series } = this.block;
+    const categoryAxis = {
+      type: "category", data: rows.map((row) => row[xKey]),
+      boundaryGap: isBar || rows.length === 1,
+      axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { ...tick, width: 90, overflow: "truncate" },
+    };
+    const valueAxis = {
+      type: "value", scale: !isBar, splitNumber: 5,
+      axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: tick, splitLine: { lineStyle: { color: token("--line") } },
+    };
     this.chart.setOption({
       animation: false,
       textStyle: { fontFamily: styles.fontFamily },
       grid: { top: 14, bottom: 8, left: 8, right: 18, containLabel: true },
-      xAxis: {
-        type: "category",
-        data: rows.map((row) => row[xKey]),
-        boundaryGap: isBar || rows.length === 1,
-        axisLine: { show: false }, axisTick: { show: false },
-        axisLabel: { ...tick, width: 90, overflow: "truncate" },
-      },
-      yAxis: {
-        type: "value", scale: !isBar, splitNumber: 5,
-        axisLine: { show: false }, axisTick: { show: false },
-        axisLabel: tick,
-        splitLine: { lineStyle: { color: token("--line") } },
-      },
+      xAxis: this.stockBars ? valueAxis : categoryAxis,
+      yAxis: this.stockBars ? {
+        ...categoryAxis,
+        inverse: true,
+        axisLabel: { ...tick, interval: 0, hideOverlap: false, overflow: "breakAll", lineHeight: 13, ...this.stockAxisLabel() },
+      } : valueAxis,
       tooltip: {
         trigger: "axis", renderMode: "html", confine: true,
         axisPointer: { type: "line", lineStyle: { color: muted, type: "dashed" } },
