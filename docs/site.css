@@ -40,6 +40,7 @@ nav a:hover, .site-footer a:hover { text-decoration: underline; }
 .hero h1 { margin-block: 16px 20px; font: 800 clamp(3.3rem, 5.9vw, 5.8rem)/1.12 var(--display); letter-spacing: -0.075em; }
 .hero h1 span { color: var(--green); }
 .hero-description { max-width: 29em; color: var(--muted); font-size: clamp(1rem, 1.35vw, 1.125rem); line-height: 1.9; }
+.hero-principle { max-width: 32em; margin-top: 9px; color: var(--green); font-size: 0.86rem; font-weight: 600; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 27px; }
 .button { display: inline-flex; min-height: 46px; align-items: center; justify-content: center; gap: 14px; padding: 8px 16px; border-radius: 6px; font-size: 0.9rem; font-weight: 700; text-decoration: none; transition: background-color 150ms ease, color 150ms ease; }
 .button-primary { background: var(--green); color: var(--white); }
@@ -69,6 +70,7 @@ nav a:hover, .site-footer a:hover { text-decoration: underline; }
 .section-heading p { max-width: 34em; color: var(--muted); line-height: 1.8; }
 .carousel-controls:not([hidden]) { display: flex; align-items: center; justify-content: end; gap: 12px; margin-bottom: 12px; }
 .carousel-controls button { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); color: var(--green); cursor: pointer; font: 1.2rem/1 var(--sans); }
+.carousel-controls .carousel-playback { width: auto; min-width: 54px; padding-inline: 10px; font-size: 0.8rem; font-weight: 600; }
 .carousel-controls button:hover { border-color: var(--green); background: #e9eddf; }
 .carousel-controls button:focus-visible, .carousel-track:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 .carousel-count { min-width: 4em; color: var(--muted); font: 0.82rem/1 var(--mono); text-align: center; }

@@ -1,27 +1,30 @@
 # Livermore
 
-跑在你自己电脑上的长期投资研究 Agent。
+[English](README.en.md)
 
-[项目官网](https://www.fishisnow.cn/livermore/) · [下载 macOS 安装包](https://github.com/fishisnow/livermore/releases/download/v0.1.0/Livermore-0.1.0-arm64.dmg)
+**Livermore 是跑在自己电脑上的长期投资研究 Agent。** 给自己管理几只到几十只持仓、没空每天翻行情和新闻的个人投资者。
 
-它帮你盯盘、聊持仓、追踪主题、定时写日报，并把结果推到本机通知、飞书或企业微信。数据留在本地，只做研究与提醒，不连接券商、不下单。
+它按你设定的日程盯盘、巡检持仓风险、追踪投资主题，把简报发到 macOS 通知、飞书或企业微信。持仓、对话、报告和研究过程默认留在本机，随时可以回看。只做研究与提醒，不连接券商账户、不下单。
 
-<p align="center">
-  <img src="docs/images/chat.png" alt="Livermore 研究对话" width="920">
-</p>
+[下载 macOS 版](https://github.com/fishisnow/livermore/releases/download/v0.1.0/Livermore-0.1.0-arm64.dmg) · [官网](https://www.fishisnow.cn/livermore/) · [架构说明](docs/ARCHITECTURE.md)
 
-## 适合谁
+| 持仓风险看板 | 主题雷达 |
+| --- | --- |
+| [![持仓风险看板](docs/images/portfolio.png)](docs/images/portfolio.png) | [![主题雷达](docs/images/radar.png)](docs/images/radar.png) |
 
-- 自己维护几只到几十只持仓，想要固定节奏的风险巡检
-- 希望每天有市场简报 / 产业链日报，而不是临时翻新闻
-- 想用自然语言追问「这只股票怎么算」「主题叙事变了吗」
-- 在意研究过程可回看、报告和数据都在本机
+## 为什么是本地？
+
+- 持仓、对话、报告和 Trace 默认保存在这台电脑。模型与行情查询按配置联网。
+- 市场简报、持仓巡检和 AI 产业链日报按你设定的时间运行，之后可以追问任意一份报告。
+- 每次任务都保留运行记录。界面可查看启用的 Skills、MCP 和数据连接，方便复核来源与风险结论。[研究能力界面](docs/images/capabilities.png)
 
 ## 你能用它做什么
 
 ### 研究对话
 
 像聊天一样问市场、持仓或研究报告。会话保存在本地，可以随时接着聊；模型侧可以使用行情、新闻、资金流等研究能力回答问题。
+
+![Livermore 研究对话](docs/images/chat.png)
 
 ### 指数与大盘
 
@@ -33,13 +36,9 @@
 
 手工维护持仓（代码、数量、买入时间、成本），界面展示最新价、盈亏、主力净流入、分时、趋势与风险状态。定时巡检会给出警告 / 严重提示，并附操作建议供人工复核。
 
-![我的持仓](docs/images/portfolio.png)
-
 ### 主题雷达
 
 把关心的投资主题挂进雷达：系统按日程检查公开信息，标出叙事转向、预期变化和新证据，方便持续跟踪而不是一次性搜索。
-
-![主题雷达](docs/images/radar.png)
 
 ### 政治风险预警
 
@@ -60,17 +59,6 @@
 ### 消息与触达
 
 任务完成后，可通过 macOS 通知、飞书机器人或企业微信推送摘要；飞书里也可以直接和 Livermore 对话、订阅日报。完整报告仍保存在本机。
-
-## 产品原则
-
-| | |
-|---|---|
-| **本地优先** | 任务、持仓、报告、会话、Trace 默认保存在这台电脑 |
-| **只做研究** | 不读券商账户、不执行交易，风险结论供人工复核 |
-| **可长期运行** | 登录后可持续调度，工作日按你设的时间点自动跑 |
-| **能力可见** | Skills、MCP、数据连接和内置工具在界面里一目了然 |
-
-![研究能力](docs/images/capabilities.png)
 
 ## 快速开始
 
