@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f4eb">
   <title>Livermore · 本地投资研究 Agent</title>
-  <meta name="description" content="在自己的电脑上跟踪市场、巡检持仓、追踪投资主题，并按你的日程生成研究报告。">
+  <meta name="description" content="为自己管理持仓的个人投资者设计的本地投资研究 Agent。定时生成市场简报、巡检持仓风险、追踪主题。研究记录默认保存在本机，不连接券商账户、不下单。">
   <link rel="canonical" href="https://www.fishisnow.cn/livermore/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Livermore · 本地投资研究 Agent">
-  <meta property="og:description" content="把投资研究做成日常。聊持仓、追踪主题、定时读市场。">
+  <meta property="og:description" content="把盯盘、持仓巡检、主题追踪和日报排进自己的日程。报告与研究记录可回看，只做研究与提醒。">
   <meta property="og:url" content="https://www.fishisnow.cn/livermore/">
   <meta property="og:image" content="https://www.fishisnow.cn/livermore/images/indices.png">
   <link rel="icon" type="image/png" href="./images/site-icon.png">
@@ -35,9 +35,10 @@
   <main id="main">
     <section class="shell hero" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="eyebrow"><span class="status-mark" aria-hidden="true"></span>本地投资研究 Agent</p>
+        <p class="eyebrow"><span class="status-mark" aria-hidden="true"></span>本地优先的长期投资研究 Agent</p>
         <h1 id="hero-title">把投资研究<br>做成<span>日常。</span></h1>
-        <p class="hero-description">在自己的电脑上聊持仓、追踪主题、定时读市场。每天的行情、证据和报告，都能随时回看。</p>
+        <p class="hero-description">自己管持仓，没空每天翻行情和新闻？Livermore 按你设定的日程盯盘、巡检持仓风险、追踪主题，再把简报发到本机、飞书或企业微信。</p>
+        <p class="hero-principle">报告与研究过程默认保存在本机，随时可回看。不连接券商账户，不下单。</p>
         <div class="actions">
           <a class="button button-primary" href="https://github.com/fishisnow/livermore/releases/download/v0.1.0/Livermore-0.1.0-arm64.dmg" aria-describedby="download-platform">下载 macOS 安装包 <span aria-hidden="true">↓</span></a>
           <a class="button button-text" href="#workspace">看看工作台 <span aria-hidden="true">↓</span></a>
@@ -72,8 +73,9 @@
           <h2 id="workspace-title">研究工作台</h2>
           <p>从市场异动出发，追问原因、跟踪证据，再把值得持续关注的问题设为定时任务。</p>
         </div>
-        <div class="feature-carousel" data-carousel>
+        <div class="feature-carousel" data-carousel role="group" aria-label="研究工作台功能" aria-roledescription="轮播">
           <div class="carousel-controls" aria-label="轮播控制" role="group" hidden>
+            <button type="button" class="carousel-playback" aria-controls="feature-slides">暂停</button>
             <button type="button" data-step="-1" aria-label="上一项功能" aria-controls="feature-slides">←</button>
             <output class="carousel-count" aria-live="polite"></output>
             <button type="button" data-step="1" aria-label="下一项功能" aria-controls="feature-slides">→</button>
